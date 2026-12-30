@@ -1,0 +1,18 @@
+param([string]$Jdk=$env:JAVA_HOME)
+$ErrorActionPreference='Stop'
+Push-Location (Split-Path $PSScriptRoot -Parent)
+try{
+ $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+ $dir=Join-Path $PWD 'build\sync-test'
+ New-Item -ItemType Directory -Force -Path $dir|Out-Null
+ $ref='windows\deps\Microsoft.Web.WebView2'
+ & $csc /nologo /utf8output /codepage:65001 /platform:x64 /out:$dir\SyncTest.exe /main:Shizhen.SyncTest /r:System.Web.Extensions.dll /r:$ref.Core.dll /r:$ref.WinForms.dll windows\Program.cs windows\Originals.cs windows\Catalog.cs windows\Sync.cs windows\Delivery.cs windows\Inbox.cs windows\Backup.cs /r:System.Security.dll tests\SyncTest.cs
+ if($LASTEXITCODE -ne 0){throw 'Test compile failed'}
+ # Permit loopback only in the test copy, so the test never opens a LAN port.
+ $java=[IO.File]::ReadAllText("$PWD\android\src\Link.java").Replace('!ip.isSiteLocalAddress()','!ip.isLoopbackAddress()')
+ [IO.File]::WriteAllText("$dir\Link.java",$java)
+ & "$Jdk\bin\javac.exe" -encoding UTF-8 -d $dir "$dir\Link.java" tests\LinkTest.java
+ if($LASTEXITCODE -ne 0){throw 'Java test compile failed'}
+ & "$dir\SyncTest.exe" "$Jdk\bin\java.exe" $dir
+ if($LASTEXITCODE -ne 0){throw 'Transport tests failed'}
+}finally{Pop-Location}

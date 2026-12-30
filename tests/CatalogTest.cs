@@ -1,0 +1,77 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.IO;
+using System.Web.Script.Serialization;
+namespace Shizhen {
+  class CatalogTest {
+    static Catalog db;
+    static JavaScriptSerializer json=new JavaScriptSerializer();
+    static object Op(string op, params string[] pairs){
+      var m=new Dictionary<string,string>{{"op",op}};
+      for(int i=0;i<pairs.Length;i+=2)m[pairs[i]]=pairs[i+1];
+      return db.Request(m);
+    }
+    static Catalog.Job Start(string ids){
+      return (Catalog.Job)Op("begin","job","{\"key\":\"42\",\"title\":\"test\"}","ids",ids);
+    }
+    static Catalog.Job Commit(params Catalog.Record[] r){
+      return (Catalog.Job)Op("commit","key","42","elapsed","30","batch",json.Serialize(r));
+    }
+    static void Assert(bool condition,string message){
+      if(!condition)throw new Exception(message);
+    }
+    static void Main(){
+      var brand=System.Text.Encoding.ASCII.GetBytes("\0\0\0\u001cftypmif1\0\0\0\0mif1heichevc");
+      Assert(Originals.IsHeic(brand),"compatible HEIC brand");
+      brand[3]=20;
+      Assert(!Originals.IsHeic(brand),"ignore brands beyond ftyp");
+      Assert(!Originals.IsHeic(System.Text.Encoding.ASCII.GetBytes("\0\0\0\u0014ftypavif\0\0\0\0mif1")),"do not intercept AVIF");
+      Assert(!Originals.IsHeic(new byte[5]),"short input");
+      Assert(Originals.IsHeic(System.Text.Encoding.ASCII.GetBytes("\0\0\0\u0010ftypheic\0\0\0\0")),"primary HEIC brand");
+      // Synthetic identity rows. No WebView, source file reads or real library.
+      var dir=Path.Combine(Path.GetTempPath(),"Shizhen-QA-"+Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(dir);
+      string registry=Path.Combine(dir,"none.json");
+      using(db=new Catalog(dir,registry)){
+        Op("migrated");
+        db.Register(new[]{"a","b","c"}.Select(id=>new Entry{id=id,path="test/"+id,name=id}));
+        Assert(Start("a,b,c").total==3,"queue");
+        var first=new Catalog.Record{id="a",hash="A",meta="{}",thumb="YWJj"};
+        Assert(Commit(first).done==1,"first commit");
+        bool rollback=false;
+        try{Commit(new Catalog.Record{id="b",reuse=true,hash="A"},new Catalog.Record{id="invalid"});}
+        catch(IOException){rollback=true;}
+        Assert(rollback,"reject invalid batch");
+      }
+      using(db=new Catalog(dir,registry)){
+        Assert(((string[])Op("next")).Length==2,"durable resume after rollback");
+        var job=Commit(new Catalog.Record{id="b",reuse=true,hash="A"},new Catalog.Record{id="c",hash="C",meta="{}",thumb="eHl6"});
+        Assert(job.cached==1&&job.done==3,"content reuse");
+        Op("finish");
+        Assert(db.Thumb("b").SequenceEqual(db.Thumb("a")),"shared thumbnail");
+        Op("mark","id","b","value","keep");
+        Assert(Start("a,b,c").cached==3,"incremental import");Op("finish");
+        Op("compact");
+        var rows=(List<string[]>)Op("list","key","42","after","");
+        Assert(rows.Count==3&&rows[1][4]=="keep","manual decision");
+        Op("forget","key","42");
+        Assert(!db.Cached("A")&&!db.Cached("C"),"orphan removal");
+        db.Register(new[]{"d","e"}.Select(id=>new Entry{id=id,path="test/"+id,name=id}));
+        Start("d,e");
+        Commit(new Catalog.Record{id="d",hash="D",meta="{\"faces\":[{}]}"},
+               new Catalog.Record{id="e",hash="E",meta="{\"faces\":[]}"});
+        Op("finish");
+        Op("mark","id","d","value","keep");
+        Assert(!db.Cached("D")&&db.Cached("E"),"legacy portrait-only refresh");
+        Assert(Start("d,e").cached==1,"refresh queue");
+        Commit(new Catalog.Record{id="d",hash="D",meta="{\"faces\":[{}],\"focusLargest\":true}"});
+        Op("finish");
+        Assert(db.Cached("D")&&Start("d,e").cached==2,"new portrait cache");
+        Op("finish");
+        Assert(((List<string[]>)Op("list","key","42","after",""))[0][4]=="keep","upgrade preserves mark");
+      }
+      Console.WriteLine("PASS: SQLite rollback, restart, queue, dedup, marks, compaction and removal");
+    }
+  }
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self' data: blob:; connect-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    />
+    <title>拾帧 · 本地智能选片</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="side"></aside>
+      <main>
+        <header id="header"></header>
+        <section id="toolbar"></section>
+        <section id="content"></section>
+      </main>
+    </div>
+    <div id="viewer" hidden></div>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status" hidden></div>
+    <div id="drop" hidden>松开鼠标，导入照片或文件夹</div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,250 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+
+namespace Shizhen {
+  // The OS SQLite library is part of Windows 10/11. SQL is fixed here. The web
+  // view only has named catalog operations, never file paths or arbitrary SQL.
+  sealed partial class Catalog : IDisposable {
+    const string D="winsqlite3.dll";
+    [DllImport(D,ExactSpelling=true,CharSet=CharSet.Unicode)] static extern int sqlite3_open16(string path,out IntPtr db);
+    [DllImport(D)] static extern int sqlite3_close(IntPtr db);
+    [DllImport(D)] static extern IntPtr sqlite3_errmsg16(IntPtr db);
+    [DllImport(D,ExactSpelling=true,CharSet=CharSet.Unicode)] static extern int sqlite3_prepare16_v2(IntPtr db,string sql,int bytes,out IntPtr stmt,IntPtr tail);
+    [DllImport(D,ExactSpelling=true,CharSet=CharSet.Unicode)] static extern int sqlite3_bind_text16(IntPtr s,int i,string v,int size,IntPtr copy);
+    [DllImport(D)] static extern int sqlite3_bind_blob(IntPtr s,int i,byte[] b,int size,IntPtr copy);
+    [DllImport(D)] static extern int sqlite3_step(IntPtr s);
+    [DllImport(D)] static extern int sqlite3_finalize(IntPtr s);
+    [DllImport(D)] static extern int sqlite3_column_count(IntPtr s);
+    [DllImport(D)] static extern IntPtr sqlite3_column_text16(IntPtr s,int col);
+    [DllImport(D)] static extern IntPtr sqlite3_column_blob(IntPtr s,int col);
+    [DllImport(D)] static extern int sqlite3_column_bytes(IntPtr s,int col);
+
+    IntPtr db;
+    static JavaScriptSerializer Json(){return new JavaScriptSerializer{MaxJsonLength=int.MaxValue};}
+    public void Dispose(){lock(this){if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}}}
+    void Check(int rc){if(rc!=0)throw new IOException(Marshal.PtrToStringUni(sqlite3_errmsg16(db)));}
+    void Run(string sql,Action<IntPtr> row,params object[] args){
+      if(db==IntPtr.Zero)throw new ObjectDisposedException("Catalog");
+      IntPtr s;
+      Check(sqlite3_prepare16_v2(db,sql,-1,out s,IntPtr.Zero));
+      try{
+        for(int i=0;i<args.Length;i++){
+          var blob=args[i] as byte[];
+          Check(blob!=null?sqlite3_bind_blob(s,i+1,blob,blob.Length,new IntPtr(-1)):
+            sqlite3_bind_text16(s,i+1,Convert.ToString(args[i]),-1,new IntPtr(-1)));
+        }
+        int rc;
+        while((rc=sqlite3_step(s))==100){if(row!=null)row(s);}
+        if(rc!=101)Check(rc);
+      }finally{sqlite3_finalize(s);}
+    }
+    void Exec(string sql,params object[] args){Run(sql,null,args);}
+    List<string[]> Query(string sql,params object[] args){
+      var list=new List<string[]>();
+      Run(sql,s=>{
+        var v=new string[sqlite3_column_count(s)];
+        for(int i=0;i<v.Length;i++)v[i]=Marshal.PtrToStringUni(sqlite3_column_text16(s,i));
+        list.Add(v);
+      },args);
+      return list;
+    }
+    string One(string sql,params object[] args){
+      var list=Query(sql,args);return list.Count==0?null:list[0][0];
+    }
+    void Transaction(Action work){
+      Exec("BEGIN IMMEDIATE");
+      try{work();Exec("COMMIT");}catch{try{Exec("ROLLBACK");}catch{}throw;}
+    }
+    public Catalog(string folder,string registry){
+      Check(sqlite3_open16(Path.Combine(folder,"catalog-v3.sqlite"),out db));
+      Exec("PRAGMA busy_timeout=6000");
+      Exec("PRAGMA journal_mode=WAL");
+      Exec("PRAGMA synchronous=FULL");
+      Exec("PRAGMA foreign_keys=ON");
+      Exec("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
+      Exec("CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,pathkey TEXT NOT NULL,data TEXT NOT NULL)");
+      Exec("CREATE INDEX IF NOT EXISTS ix_path ON sources(pathkey)");
+      Exec("CREATE TABLE IF NOT EXISTS analysis(token TEXT PRIMARY KEY,meta TEXT NOT NULL,quality INTEGER NOT NULL)");
+      Exec("CREATE TABLE IF NOT EXISTS thumbs(token TEXT PRIMARY KEY REFERENCES analysis ON DELETE CASCADE,image BLOB)");
+      Exec("CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY REFERENCES sources,album TEXT,title TEXT,mark TEXT,token TEXT REFERENCES analysis)");
+      Exec("CREATE INDEX IF NOT EXISTS ix_album ON photos(album,id)");
+      Exec("CREATE INDEX IF NOT EXISTS ix_token ON photos(token)");
+      Exec("CREATE TABLE IF NOT EXISTS decisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT REFERENCES photos ON DELETE CASCADE,beforeMark TEXT,afterMark TEXT)");
+      Exec("CREATE TABLE IF NOT EXISTS queue(pos INTEGER PRIMARY KEY,id TEXT UNIQUE REFERENCES sources)");
+      if(Get("legacy")==null&&File.Exists(registry)){
+        var entries=Json().Deserialize<Dictionary<string,Entry>>(File.ReadAllText(registry));
+        if(entries!=null)Register(entries.Values);
+      }
+    }
+    string Get(string key){return One("SELECT v FROM settings WHERE k=?",key);}
+    void Put(string key,string val){Exec("INSERT OR REPLACE INTO settings(k,v) VALUES(?,?)",key,val);}
+    public void Register(IEnumerable<Entry> entries){
+      lock(this)Transaction(()=>{
+        var js=Json();
+        foreach(var item in entries)
+          Exec("INSERT OR IGNORE INTO sources VALUES(?,?,?)",item.id,item.path.ToUpperInvariant(),js.Serialize(item));
+      });
+    }
+    public Entry Source(string id){
+      lock(this){
+        var data=One("SELECT data FROM sources WHERE id=?",id);
+        return data==null?null:Json().Deserialize<Entry>(data);
+      }
+    }
+    public byte[] Thumb(string id){
+      lock(this){
+        byte[] bytes=null;
+        Run("SELECT image FROM photos JOIN thumbs USING(token) WHERE id=?",s=>{
+          var b=sqlite3_column_blob(s,0);
+          if(b==IntPtr.Zero)return;
+          bytes=new byte[sqlite3_column_bytes(s,0)];
+          Marshal.Copy(b,bytes,0,bytes.Length);
+        },id);
+        return bytes;
+      }
+    }
+    // 0.3 caches have no eyelid ratios and measure the first face even if
+    // it is very small. Only those portraits need an original-file refresh.
+    // The application serializes both fields with JSON.stringify.
+    const string CurrentPortrait="(instr(meta,'\"faces\":[{')=0 OR instr(meta,'\"focusLargest\":true')>0)";
+    public bool Cached(string hash){
+      lock(this)return One("SELECT 1 FROM analysis WHERE token=? AND quality=2 AND "+CurrentPortrait,hash)!=null;
+    }
+    void Sweep(){
+      Exec("DELETE FROM analysis WHERE NOT EXISTS(SELECT 1 FROM photos WHERE photos.token=analysis.token)");
+      Exec("DELETE FROM sources WHERE NOT EXISTS(SELECT 1 FROM photos WHERE photos.id=sources.id) AND NOT EXISTS(SELECT 1 FROM queue WHERE queue.id=sources.id)");
+    }
+    #pragma warning disable 0649 // populated by JavaScriptSerializer
+    public sealed class Job {
+      public string key,title;
+      public bool peek,recheck;
+      public int total,done,cached,unchanged,errors,miss;
+      public long elapsed;
+    }
+    public sealed class Record {
+      public string id,meta,hash,thumb,mark,album,albumTitle;
+      public bool failed,preview,miss,reuse;
+    }
+    #pragma warning restore 0649
+    Job Current(){string v=Get("job");return String.IsNullOrEmpty(v)?null:Json().Deserialize<Job>(v);}
+    void Save(Record r,Job job){
+      bool legacy=job==null;
+      var old=Query("SELECT album,title,mark FROM photos WHERE id=?",r.id).FirstOrDefault();
+      if(legacy && (old!=null || One("SELECT 1 FROM sources WHERE id=?",r.id)==null))return;
+      if(!legacy){
+        if(One("SELECT 1 FROM queue WHERE id=?",r.id)==null)throw new IOException("任务已更改");
+        Exec("DELETE FROM queue WHERE id=?",r.id);
+        job.done++;
+        if(r.failed)job.errors++;
+        if(r.miss)job.miss++;
+        if(r.reuse)job.cached++;
+        if(old!=null&&(r.failed||((r.miss||r.preview)&&One("SELECT 1 FROM photos JOIN analysis USING(token) WHERE id=? AND quality=2",r.id)!=null)))return;
+      }
+      string token=r.failed||r.preview||r.miss||String.IsNullOrEmpty(r.hash)?"local:"+r.id:r.hash;
+      if(r.reuse){
+        if(!Cached(token))throw new IOException("缓存已失效");
+      }else{
+        Exec("INSERT OR IGNORE INTO analysis VALUES(?,?,?)",token,r.meta,r.failed?0:r.preview||r.miss?1:2);
+        Exec("UPDATE analysis SET meta=?,quality=? WHERE token=?",r.meta,r.failed?0:r.preview||r.miss?1:2,token);
+        if(!String.IsNullOrEmpty(r.thumb))
+          Exec("INSERT OR REPLACE INTO thumbs VALUES(?,?)",token,Convert.FromBase64String(r.thumb));
+        else Exec("DELETE FROM thumbs WHERE token=?",token);
+      }
+      if(!legacy&&!r.failed){
+        // Preserve manual decisions when only a timestamp changed, never
+        // transfer a mark to a new image that happens to use the same name.
+        if(old==null)old=Query("SELECT p.album,p.title,p.mark FROM photos p JOIN sources s USING(id) WHERE s.pathkey=(SELECT pathkey FROM sources WHERE id=?) AND p.token=? LIMIT 1",r.id,token).FirstOrDefault();
+        Exec("DELETE FROM photos WHERE id IN (SELECT id FROM sources WHERE pathkey=(SELECT pathkey FROM sources WHERE id=?) AND id<>?)",r.id,r.id);
+      }
+      // An UPDATE keeps the local decision history attached on reanalysis.
+      if(One("SELECT 1 FROM photos WHERE id=?",r.id)!=null)
+        Exec("UPDATE photos SET token=? WHERE id=?",token,r.id);
+      else Exec("INSERT INTO photos VALUES(?,?,?,?,?)",r.id,
+        old!=null?old[0]:legacy?r.album:job.key,old!=null?old[1]:legacy?r.albumTitle:job.title,
+        old!=null?old[2]:legacy?r.mark:"",token);
+    }
+    public object Request(Dictionary<string,string> m){
+      lock(this){
+        var js=Json();var job=Current();
+        switch(m["op"]){
+          case "info":
+            return new{legacy=Get("legacy")!=null,job=job,albums=Query("SELECT album,title,count(*) FROM photos GROUP BY album ORDER BY album DESC"),
+              stats=Query("SELECT count(*),coalesce(sum(length(image)),0) FROM thumbs").First()};
+          case "legacy":
+            if(Get("legacy")==null)Transaction(()=>{foreach(var r in js.Deserialize<Record[]>(m["batch"]))Save(r,null);});
+            break;
+          case "migrated":
+            Transaction(()=>{Put("legacy","done");Sweep();});break;
+          case "list":
+            const string select="SELECT s.data,a.meta,p.album,p.title,p.mark FROM photos p JOIN sources s ON s.id=p.id JOIN analysis a ON a.token=p.token WHERE p.id>? ";
+            return m["key"]=="*"?Query(select+"ORDER BY p.id LIMIT 384",m["after"]):Query(select+"AND p.album=? ORDER BY p.id LIMIT 384",m["after"],m["key"]);
+          case "markOf":return MarkOf(m["id"]);
+          case "mark":
+            if(!MarkIf(m["id"],m.ContainsKey("before")?m["before"]:MarkOf(m["id"]),m["value"]))throw new IOException("标记已在另一端更新");
+            break;
+          case "undoMark":
+            var edit=Query("SELECT seq,id,beforeMark,afterMark FROM decisions ORDER BY seq DESC LIMIT 1").FirstOrDefault();
+            if(edit==null)throw new IOException("暂无可恢复的标记");
+            if(m.ContainsKey("editSeq")&&m["editSeq"]!=edit[0])throw new IOException("已有新标记，请重新查看后确认");
+            if(MarkOf(edit[1])!=edit[3])throw new IOException("该照片已更改，未覆盖新标记");
+            Transaction(()=>{Exec("UPDATE photos SET mark=? WHERE id=?",edit[2],edit[1]);Exec("DELETE FROM decisions WHERE seq=?",edit[0]);});
+            return new{id=edit[1],mark=edit[2]};
+          case "lastMark":
+            return Query("SELECT data,beforeMark,afterMark,seq FROM decisions JOIN sources USING(id) ORDER BY seq DESC LIMIT 1").FirstOrDefault();
+          case "discard":
+            Transaction(()=>{Exec("DELETE FROM queue");Put("job","");Sweep();});break;
+          case "forget":
+            if(job!=null)throw new IOException("请先完成或放弃上次扫描");
+            Transaction(()=>{
+              if(m["key"]=="*")Exec("DELETE FROM photos");else Exec("DELETE FROM photos WHERE album=?",m["key"]);
+              Sweep();
+            });break;
+          case "clean":
+            if(Get("legacy")!=null)Transaction(Sweep);
+            break;
+          case "compact":
+            if(job!=null)throw new IOException("完成扫描后再整理缓存");
+            Originals.Release();
+            Transaction(Sweep);
+            Exec("VACUUM");Exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            break;
+          case "begin":
+            if(job!=null)throw new IOException("已有待续扫任务");
+            job=js.Deserialize<Job>(m["job"]);
+            Transaction(()=>{
+              Exec("DELETE FROM queue");
+              foreach(string id in m["ids"].Split(','))Exec("INSERT INTO queue(id) VALUES(?)",id);
+              job.total=int.Parse(One("SELECT count(*) FROM queue"));
+              if(!job.recheck){
+                var matched=Query("SELECT DISTINCT p.album,p.title FROM queue q JOIN photos p ON p.id=q.id LIMIT 2");
+                if(matched.Count==1 && matched[0][1]==job.title)job.key=matched[0][0];
+                Exec("DELETE FROM queue WHERE id IN (SELECT p.id FROM photos p JOIN analysis a USING(token) JOIN queue q ON p.id=q.id WHERE a.quality>=?"+(job.peek?"":" AND "+CurrentPortrait)+")",job.peek?1:2);
+              }
+              job.done=job.cached=job.unchanged=job.total-int.Parse(One("SELECT count(*) FROM queue"));
+              Put("job",js.Serialize(job));
+            });
+            return job;
+          case "next":
+            return Query("SELECT s.data FROM queue q JOIN sources s USING(id) ORDER BY pos LIMIT 32").Select(r=>r[0]).ToArray();
+          case "commit":
+            if(job==null||m["key"]!=job.key)throw new IOException("任务已变更");
+            Transaction(()=>{
+              foreach(var r in js.Deserialize<Record[]>(m["batch"]))Save(r,job);
+              job.elapsed=long.Parse(m["elapsed"]);
+              Put("job",js.Serialize(job));
+            });
+            return job;
+          case "finish":
+            if(job==null||job.done!=job.total)throw new IOException("任务未完成");
+            Transaction(()=>{Put("job","");Sweep();});break;
+          default:throw new IOException("不支持的操作");
+        }
+        return true;
+      }
+    }
+  }
+}

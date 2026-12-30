@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.dll binary
+*.wasm binary
+*.jar binary
+*.jpg binary
+*.ico binary
+*.task binary
+*.tflite binary

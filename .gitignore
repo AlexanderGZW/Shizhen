@@ -1,0 +1,35 @@
+# Windows and Android local builds
+/build/
+/android/build/
+*.exe
+*.apk
+*.aab
+*.idsig
+*.pdb
+.gradle/
+local.properties
+node_modules/
+
+# Local signing material and pairing state
+*.keystore
+*.jks
+*.pfx
+*.p12
+*.key
+*.pem
+home07.bin*
+*.part
+.env
+.env.*
+
+# Private photo catalogs and working directories
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+sources.json
+拾帧手机原片/
+.vs/
+.idea/
+Thumbs.db
+.DS_Store

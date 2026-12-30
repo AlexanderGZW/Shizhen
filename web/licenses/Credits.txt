@@ -1,0 +1,77 @@
+拾帧 Windows 0.7
+
+MediaPipe Tasks Vision 0.10.22-rc.20250304
+Copyright Google LLC / The MediaPipe Authors. Apache License 2.0
+https://github.com/google-ai-edge/mediapipe
+https://www.npmjs.com/package/@mediapipe/tasks-vision/v/0.10.22-rc.20250304
+Local model sources
+https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite
+https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker
+https://ai.google.dev/edge/mediapipe/solutions/vision/image_embedder
+
+exifr 7.1.3 — MIT · Mike Kovarik
+https://github.com/MikeKovarik/exifr
+
+Lucide icons 1.96.0 — ISC and MIT
+https://lucide.dev
+Selected icons converted to inline SVG. The app icon uses the aperture glyph.
+
+Microsoft.Web.WebView2 1.0.2903.40 — Microsoft Corporation
+https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40
+See accompanying WebView2 license and notice.
+
+Sample photographs · Unsplash License
+https://unsplash.com/license
+Example dates, filenames and duplicate entries are for testing.
+0.jpg  https://images.unsplash.com/photo-1493657699097-e2b96d30df56
+1.jpg  https://images.unsplash.com/photo-1763988729149-1a0880a381ed
+2.jpg  https://images.unsplash.com/photo-1472396961693-142e6e269027
+3.jpg  https://images.unsplash.com/photo-1464822759023-fed622ff2c3b
+4.jpg  https://images.unsplash.com/photo-1470770841072-f978cf4d019e
+5.jpg  https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1
+6.jpg  https://images.unsplash.com/photo-1510312305653-8ed496efae75
+7.jpg  https://images.unsplash.com/photo-1473448912268-2022ce9509d8
+9.jpg  https://images.unsplash.com/photo-1501785888041-af3ef285b470
+11.jpg  https://images.unsplash.com/photo-1519681393784-d120267933ba
+12.jpg  https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05
+13.jpg  https://images.unsplash.com/photo-1500534314209-a25ddb2bd429
+15.jpg  https://images.unsplash.com/photo-1469474968028-56623f02e42e
+16.jpg  https://images.unsplash.com/photo-1500534623283-312aade485b7
+18.jpg  https://images.unsplash.com/photo-1494790108377-be9c29b29330
+20.jpg  https://images.unsplash.com/photo-1771919005271-efa06891c186
+21.jpg  https://images.unsplash.com/photo-1774556448921-123497fe8076
+22.jpg  https://images.unsplash.com/photo-1737509551319-42645706f038
+
+All photos in the example album are bundled locally. No internet connection is needed to run the analysis.
+
+Magick.NET-Q8-x64 and Magick.NET.Core 15.1.2 — Dirk Lemstra, Apache-2.0
+https://github.com/dlemstra/Magick.NET
+https://www.nuget.org/packages/Magick.NET-Q8-x64/15.1.2
+ImageMagick, LibRaw and HEIF codec acknowledgments and notices in Magick-Notice.txt.
+
+QR Code Generator for JavaScript 1.4.4 · Kazuhiko Arase, MIT
+https://github.com/kazuhikoarase/qrcode-generator
+Added ES module export for local bundling.
+MIT License
+
+Copyright (c) 2009 Kazuhiko Arase
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+

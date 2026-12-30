@@ -46,7 +46,23 @@ public class LinkTest{
   public static void main(String[] args)throws Exception{
     Scanner input=new Scanner(System.in);
     String code=input.nextLine();String[] fields=code.split("\\|");
+    if(code.startsWith("SZ9|")){
+      deny(code.replace("SZ9|","SZ5|"));
+      Link album=new Link(code);
+      verify(album.connect().contains("\"protocol\":9"));
+      String dates=album.call("DATES 0"),tiles=album.call("TILES 0");
+      verify(dates.contains("20240301123500:1:CR2")&&tiles.contains("YWJj"));
+      verify(!(dates+tiles).contains("abc123")&&!(dates+tiles).contains("privatePhoto"));
+      deny(code);
+      for(String cmd:new String[]{"M 0 review keep","TILES 1","DATES -1","P 0","TILES 0 extra"}){
+        try{album.call(cmd);throw new AssertionError("out of scope");}catch(IOException expected){}
+        album.connect();
+      }
+      verify(album.call("CLOSE").contains("closed"));album.close();
+      deny(code);System.out.println("album");return;
+    }
     if(code.startsWith("SZ8|")){
+      deny(code.replace("SZ8|","SZ9|"));
       Link home=new Link(code);verify(home.prepare().contains("pending"));home.disconnect();
       System.out.println("reserved");verify(input.nextLine().equals("confirm"));
       verify(home.connect().contains("\"protocol\":7"));

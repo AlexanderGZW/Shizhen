@@ -66,6 +66,7 @@ namespace Shizhen {
     readonly Catalog catalog;
     readonly string[] ids;
     readonly string[] auto;
+    readonly string albumName,snapshot;
     readonly Action<string,string,string> signal;
     readonly IPAddress host;
     readonly byte[] mask;
@@ -83,10 +84,16 @@ namespace Shizhen {
     volatile bool disposed;
     public readonly string code;
     public bool Stopped {get{return disposed;}}
-    public SyncSession(Catalog db,Port adapter,string[] list,string[] labels,Action<string,string,string> callback,Inbox inbox=null,BackupStore backup=null){
+    public SyncSession(Catalog db,Port adapter,string[] list,string[] labels,Action<string,string,string> callback,Inbox inbox=null,BackupStore backup=null,string gallery=null){
       home=backup;
       receiver=inbox;
-      if(inbox==null&&(list.Length==0||list.Length>30000||labels.Length!=list.Length||labels.Any(s=>s!="keep"&&s!="review"&&s!="reject")
+      if(gallery!=null){
+        if(inbox!=null||backup!=null||list.Length<1||list.Length>50000||labels.Length!=list.Length||
+          list.Distinct().Count()!=list.Length||labels.Any(s=>!System.Text.RegularExpressions.Regex.IsMatch(s,@"^[0-9]{14}:[0-3]:[A-Z0-9]{1,8}(:[a-f0-9]{64})?$")))
+          throw new IOException("请选择 1 至 50000 张带缩略图的照片。");
+        albumName=gallery.Substring(0,Math.Min(60,gallery.Length));
+        using(var sha=SHA256.Create())snapshot=B64(sha.ComputeHash(Encoding.UTF8.GetBytes(String.Join(",",list)+"|"+String.Join(",",labels))));
+      }else if(inbox==null&&(list.Length==0||list.Length>30000||labels.Length!=list.Length||labels.Any(s=>s!="keep"&&s!="review"&&s!="reject")
         ||list.Distinct().Count()!=list.Length))throw new IOException("请选择 1 至 30000 张照片。");
       catalog=db;ids=list;auto=labels;signal=callback;
       host=IPAddress.Parse(adapter.ip);mask=adapter.mask.GetAddressBytes();
@@ -112,7 +119,7 @@ namespace Shizhen {
       if(home!=null&&saved==null)home.record=new BackupStore.Data{ip=adapter.ip,adapter=adapter.adapter,parent=Directory.GetParent(receiver.root).FullName,
         port=((IPEndPoint)listener.LocalEndpoint).Port,token=token,pfx=Convert.ToBase64String(certificate.Export(X509ContentType.Pfx))};
       Discovery();
-      code=(home!=null?"SZ8|":receiver==null?"SZ5|":"SZ6|")+host+"|"+((IPEndPoint)listener.LocalEndpoint).Port+"|"+fingerprint+"|"+token;
+      code=(albumName!=null?"SZ9|":home!=null?"SZ8|":receiver==null?"SZ5|":"SZ6|")+host+"|"+((IPEndPoint)listener.LocalEndpoint).Port+"|"+fingerprint+"|"+token;
       timer=new Timer(_=>Expire(),null,2000,2000);
       new Thread(Accept){IsBackground=true}.Start();
     }
@@ -199,6 +206,32 @@ namespace Shizhen {
         }
       }
     }
+    // A one-time offline copy grant. No marks, paths or original reads on this channel.
+    void Album(SslStream tls){
+      while(!disposed){
+        var a=Receive(tls).Split(' ');
+        if(a.Length==1&&a[0]=="CLOSE"){
+          Reply(tls,new{status="closed"});
+          Dispose();signal("ended","","");return;
+        }
+        int n;
+        if(a.Length!=2||!Int32.TryParse(a[1],out n)||n<0||n>=ids.Length)return;
+        if(a[0]=="DATES"){
+          Reply(tls,new{offset=n,items=auto.Skip(n).Take(256).ToArray()});
+        }else if(a[0]=="TILES"){
+          var page=new List<string>();
+          int bytes=0;
+          for(int i=n;i<Math.Min(n+12,ids.Length);i++){
+            var b=catalog.Thumb(ids[i]);
+            if(b!=null&&b.Length>524288)b=null;
+            bytes+=b==null?0:b.Length;
+            if(bytes>1048576)break;
+            page.Add(b==null?null:Convert.ToBase64String(b));
+          }
+          Reply(tls,new{offset=n,items=page});
+        }else return;
+      }
+    }
     void Serve(TcpClient client){
       bool auth=false,uploading=false;
       try{
@@ -213,7 +246,7 @@ namespace Shizhen {
             }
             signal("reserved","","");Reply(tls,new{status="pending",protocol=8});return;
           }
-          if(hello.Length!=3||hello[0]!=(home!=null?"HOME7":receiver==null?"HELLO":"SEND6")||!Equal(hello[1],token)||hello[2].Length!=43)return;
+          if(hello.Length!=3||hello[0]!=(albumName!=null?"ALBUM9":home!=null?"HOME7":receiver==null?"HELLO":"SEND6")||!Equal(hello[1],token)||hello[2].Length!=43)return;
           lock(gate){
             if(disposed||Expired()||peer!=null&&!Equal(peer,hello[2]))return;
             if(home!=null&&peer==null){
@@ -231,6 +264,11 @@ namespace Shizhen {
             Upload(tls);return;
           }
           signal("connected","","");
+          if(albumName!=null){
+            Reply(tls,new{count=ids.Length,protocol=9,title=albumName,snapshot=snapshot});
+            client.ReceiveTimeout=45000;
+            Album(tls);return;
+          }
           Reply(tls,new{count=ids.Length,protocol=5});
           client.ReceiveTimeout=45000;
           while(!disposed){

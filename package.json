@@ -1,2 +1,2 @@
-{"name":"shizhen-desktop","version":"0.8.0","private":true,"type":"module","scripts":{"test":"node test.mjs"}}
+{"name":"shizhen-desktop","version":"0.9.1","private":true,"type":"module","scripts":{"test":"node test.mjs"}}
 

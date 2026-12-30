@@ -858,7 +858,7 @@ function liveState() {
   if (!session) return;
   const connected = session.paired;
   modal(
-    connected ? '手机互联 · 已配对' : '使用拾帧安卓版扫码',
+    session.gallery ? '离线相册 · 只读分享' : connected ? '手机互联 · 已配对' : '使用拾帧安卓版扫码',
     '<div id="liveCard">' +
       (connected
         ? '<div class="linkStatus">' +
@@ -875,10 +875,10 @@ function liveState() {
       (connected ? '仅此手机可重连' : '二维码仅供本人使用，2 分钟内有效') +
       '</p></div>' +
       (connected
-        ? '<p>电脑和手机可以同时选片。手机显示缩略图，手动标记保存在电脑。结束共享后需重新配对。</p>'
+        ? session.gallery ? '<p>手机可保存这批照片的缩略图和日期。停止共享后不能继续下载，已保存的副本需在手机移除。</p>' : '<p>电脑和手机可以同时选片。手机显示缩略图，手动标记保存在电脑。结束共享后需重新配对。</p>'
         : '<p>请将手机和电脑接入同一可信局域网。在手机上打开拾帧，点「扫码连接电脑」。如防火墙询问，仅允许专用网络。</p><details><summary>相机不可用时查看配对串</summary><p>此串含临时凭据，仅通过可信方式交给自己的设备。</p><input readonly id="pairText" type="text" aria-label="临时配对串"></details>'),
     btn('unlink', '停止共享', 'CircleStop', 'btn danger') +
-      btn('close', connected ? '开始选片' : '后台等待', '', 'btn prime'),
+      btn('close', session.gallery ? '后台等待' : connected ? '开始选片' : '后台等待', '', 'btn prime'),
   );
   if (connected) return;
   const code = qrcode(0, 'M');
@@ -916,7 +916,7 @@ function homePanel() {
   const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.8 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.1 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
       home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
@@ -972,12 +972,14 @@ async function mobilePanel() {
       homeButton() +
       '<h3>单次导入</h3><p>选择本地保存位置，自动创建「拾帧手机原片」目录。按内容去重，支持续传，同名不同内容自动编号。单张上限 200 MiB。</p>' +
       btn('receive', '接收手机原片', 'Download', 'btn prime wide') +
-      '<h3>双端选片</h3>' +
+      '<h3>选片与离线相册</h3>' +
       (album === 'demo'
         ? '<p>导入自己的照片后即可开放缩略图与标记同步。</p>'
         : scopeSelect(true) +
           '<p>仅向已配对手机共享缩略图和标记，不接收原片。</p>' +
-          btn('pair', '开启选片共享', 'Link2', 'btn wide')) +
+          btn('pair', '开启选片共享', 'Link2', 'btn wide') +
+          '<p>离线相册允许手机保存所选范围的缩略图、相册名、日期、格式和 RAW 内容摘要。停止共享不会远程删除副本。无原片和改标权限。</p>' +
+          btn('gallery', '生成离线相册码', 'Images', 'btn wide')) +
       '<div class="tip">仅在可信局域网使用，单次导入和选片共享最长两小时。</div>',
     btn('close', '取消'),
   );
@@ -1008,7 +1010,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.8，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.9.1，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1075,19 +1077,30 @@ async function wireless(m) {
       btn('close', '查看照片', 'Images', 'btn prime'),
     );
 }
-async function startPairing() {
+function galleryDate(p) {
+  const d = new Date(p.time);
+  const known = p.time > 0 && d.getFullYear() <= 9999;
+  const stamp = known ? String(p.day) + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) : '00000000000000';
+  const kind = !known ? 0 : p.clock === '拍摄时间' ? 1 : p.clock === '文件名推测' ? 2 : 3;
+  const ext = p.name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || 'IMG';
+  const match = p.raw && !p.preview && /^[a-f0-9]{64}$/i.test(p.hash) ? ':' + p.hash.toLowerCase() : '';
+  return [stamp, kind, ext].join(':') + match;
+}
+async function startPairing(gallery = false) {
   if (connecting) return;
   const photos = chosen($('batchScope').value).filter((p) => !p.fail);
   if (!photos.length) return notify('所选范围没有可共享的照片');
   const ip = $('lanIp').value;
   connecting = true;
   try {
-    const code = await db('share', {
+    if (gallery) photos.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id));
+    const code = await db(gallery ? 'gallery' : 'share', {
+      albumName: titleOf(album),
       ip,
       ids: photos.map((p) => p.id).join(','),
-      labels: photos.map((p) => p.auto).join(','),
+      labels: photos.map((p) => gallery ? galleryDate(p) : p.auto).join(','),
     });
-    session = { code, ip, count: photos.length, paired: false, online: false };
+    session = { code, ip, gallery, count: photos.length, paired: false, online: false };
     liveState();
     side();
     header();
@@ -1279,7 +1292,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.8</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.1</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1483,8 +1496,9 @@ document.addEventListener('click', async (e) => {
       target.disabled = true;
       await db('finishPhone');
       break;
+    case 'gallery':
     case 'pair':
-      await startPairing();
+      await startPairing(a === 'gallery');
       break;
     case 'unlink':
       await db('stopSharing');

@@ -49,6 +49,16 @@ namespace Shizhen {
           }
         }
         Op("undoMark");Check(db.MarkOf("abc123")=="review","restore mark");
+        using(var gallery=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},
+          new[]{"abc123"},new[]{"20240301123500:1:CR2"},(a,b,c)=>{},null,null,"selected")){
+          var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+          using(var test=Process.Start(pi)){
+            test.StandardInput.WriteLine(gallery.code);
+            Check(test.StandardOutput.ReadLine()=="album"&&test.WaitForExit(6000)&&test.ExitCode==0&&db.MarkOf("abc123")=="review"&&gallery.Stopped,"read-only gallery");
+          }
+          Console.WriteLine("PASS | SZ9 isolated gallery, no file names, scope, mark denial, close");
+        }
         var box=new Inbox(root);
         using(var receiver=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},new string[0],new string[0],(a,b,c)=>{},box)){
           var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){

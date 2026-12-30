@@ -148,7 +148,7 @@ public final class BackupJob extends JobService {
         if(forget){
             String tree=p.getString("tree","");
             p.edit().clear().commit();
-            try{c.getContentResolver().releasePersistableUriPermission(Uri.parse(tree),Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}
+            if(!Gallery.owns(c,tree))try{c.getContentResolver().releasePersistableUriPermission(Uri.parse(tree),Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}
             try{store().deleteEntry(KEY);}catch(Exception ignored){}
             Context app=c.getApplicationContext();queue.execute(()->app.deleteDatabase(LOG));
         }

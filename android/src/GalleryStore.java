@@ -1,0 +1,154 @@
+package app.shizhen.lan;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.DatabaseUtils;
+import android.database.sqlite.*;
+import java.util.*;
+
+// A single gallery worker owns this connection. No access to the backup ledger.
+final class GalleryStore extends SQLiteOpenHelper {
+    static final long LIMIT=512L*1024*1024;
+    static final int PAGE=60;
+    static final String PHOTOS="CREATE TABLE photos(id INTEGER PRIMARY KEY AUTOINCREMENT,album TEXT NOT NULL,ref TEXT NOT NULL,version TEXT NOT NULL,stamp TEXT NOT NULL,kind INTEGER,ext TEXT,UNIQUE(album,ref))";
+    static final String SORT="CREATE INDEX timeline ON photos(album,stamp DESC,id DESC)";
+    static final String TILES="CREATE TABLE tiles(id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,used INTEGER NOT NULL,image BLOB NOT NULL)";
+    static final String DAYS="SELECT substr(stamp,1,8),count(*) FROM photos WHERE album=? GROUP BY 1 ORDER BY 1 DESC";
+    static final String FETCH="SELECT id,ref,stamp,kind,ext FROM photos WHERE album=? ORDER BY stamp DESC,id DESC LIMIT 60 OFFSET ?";
+    static final String EVICT="DELETE FROM tiles WHERE id=(SELECT id FROM tiles ORDER BY used,id LIMIT 1)";
+    static final String STAGE="CREATE TEMP TABLE incoming(ref TEXT PRIMARY KEY,version TEXT,stamp TEXT,kind INTEGER,ext TEXT)";
+    static final String PRUNE="DELETE FROM photos WHERE album=? AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.ref=photos.ref AND i.version=photos.version AND i.version<>'')";
+    static final String ADD="INSERT OR IGNORE INTO photos(album,ref,version,stamp,kind,ext) SELECT ?,ref,version,stamp,kind,ext FROM incoming";
+    static final String PLUS="CREATE TRIGGER add_size AFTER INSERT ON tiles BEGIN UPDATE budget SET bytes=bytes+length(new.image); END";
+    static final String MINUS="CREATE TRIGGER sub_size AFTER DELETE ON tiles BEGIN UPDATE budget SET bytes=bytes-length(old.image); END";
+    static final class Album {
+        final String key,title;
+        final int count,cached;
+        Album(Cursor c){key=c.getString(0);title=c.getString(1);count=c.getInt(2);cached=c.getInt(3);}
+        boolean local(){return key.startsWith("content:");}
+        String source(){return local()?"手机目录":"电脑快照";}
+    }
+    static final class Photo {
+        final long id;
+        final String ref,stamp,ext;
+        final int kind;
+        Photo(Cursor c){id=c.getLong(0);ref=c.getString(1);stamp=c.getString(2);kind=c.getInt(3);ext=c.getString(4);}
+    }
+    static final class Day {
+        final String date;
+        final int first,size;
+        int line;
+        Day(String d,int f,int s){date=d;first=f;size=s;}
+    }
+    GalleryStore(Context context){super(context.getApplicationContext(),"gallery09.sqlite",null,1);}
+    public void onConfigure(SQLiteDatabase db){
+        db.setForeignKeyConstraintsEnabled(true);
+        if(db.getVersion()==0)db.execSQL("PRAGMA auto_vacuum=FULL");
+    }
+    public void onCreate(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE albums(key TEXT PRIMARY KEY,title TEXT,updated INTEGER)");
+        db.execSQL(PHOTOS);db.execSQL(SORT);db.execSQL(TILES);
+        db.execSQL("CREATE INDEX least ON tiles(used,id)");
+        db.execSQL("CREATE TABLE budget(bytes INTEGER)");
+        db.execSQL("INSERT INTO budget VALUES(0)");
+        db.execSQL(PLUS);db.execSQL(MINUS);
+    }
+    public void onUpgrade(SQLiteDatabase db,int old,int next){throw new IllegalStateException();}
+    SQLiteDatabase db(){return getWritableDatabase();}
+    void transaction(Runnable r){
+        SQLiteDatabase d=db();d.beginTransaction();
+        try{r.run();d.setTransactionSuccessful();}finally{d.endTransaction();}
+    }
+    long bytes(){return DatabaseUtils.longForQuery(db(),"SELECT bytes FROM budget",null);}
+    ArrayList<Album> albums(){
+        ArrayList<Album> list=new ArrayList<>();
+        try(Cursor c=db().rawQuery("SELECT a.key,a.title,count(p.id),count(t.id) FROM albums a LEFT JOIN photos p ON p.album=a.key LEFT JOIN tiles t ON t.id=p.id GROUP BY a.key ORDER BY a.updated DESC",null)){
+            while(c.moveToNext())list.add(new Album(c));
+        }
+        return list;
+    }
+    ArrayList<Day> days(String key){
+        ArrayList<Day> list=new ArrayList<>();int start=0;
+        try(Cursor c=db().rawQuery(DAYS,new String[]{key})){
+            while(c.moveToNext()){
+                int size=c.getInt(1);
+                list.add(new Day(c.getString(0),start,size));start+=size;
+            }
+        }
+        return list;
+    }
+    ArrayList<Photo> page(String key,int offset){
+        ArrayList<Photo> list=new ArrayList<>();
+        try(Cursor c=db().rawQuery(FETCH,new String[]{key,""+offset})){
+            while(c.moveToNext())list.add(new Photo(c));
+        }
+        return list;
+    }
+    void begin(){
+        db().execSQL("DROP TABLE IF EXISTS temp.incoming");
+        db().execSQL(STAGE);
+    }
+    void stage(String ref,String version,String stamp,int kind,String ext){
+        db().execSQL("INSERT INTO incoming VALUES(?,?,?,?,?)",new Object[]{ref,version,stamp,kind,ext});
+    }
+    boolean reuse(String key,String ref,String version){
+        if(version.isEmpty())return false;
+        try(SQLiteStatement cmd=db().compileStatement("INSERT INTO incoming SELECT ref,version,stamp,kind,ext FROM photos WHERE album=? AND ref=? AND version=?")){
+            cmd.bindString(1,key);cmd.bindString(2,ref);cmd.bindString(3,version);
+            return cmd.executeInsert()!=-1;
+        }
+    }
+    void publish(String key,String title){
+        transaction(()->{
+            db().execSQL(PRUNE,new String[]{key});
+            db().execSQL(ADD,new String[]{key});
+            db().execSQL("INSERT OR REPLACE INTO albums VALUES(?,?,?)",new Object[]{key,title,System.currentTimeMillis()});
+            db().execSQL("DROP TABLE incoming");
+        });
+    }
+    void remove(String key){
+        transaction(()->{
+            db().execSQL("DELETE FROM photos WHERE album=?",new String[]{key});
+            db().execSQL("DELETE FROM albums WHERE key=?",new String[]{key});
+        });
+    }
+    void clear(){db().execSQL("DELETE FROM tiles");}
+    boolean hasRaw(String ext){
+        return DatabaseUtils.longForQuery(db(),"SELECT EXISTS(SELECT 1 FROM photos WHERE version LIKE 'raw:%' AND ext=?)",new String[]{ext})!=0;
+    }
+    byte[] rawTile(String digest){
+        try(Cursor c=db().rawQuery("SELECT image FROM tiles JOIN photos USING(id) WHERE version=? LIMIT 1",new String[]{"raw:"+digest})){
+            return c.moveToFirst()?c.getBlob(0):null;
+        }
+    }
+    byte[] cover(String key){
+        try(Cursor c=db().rawQuery("SELECT t.image FROM photos p JOIN tiles t ON p.id=t.id WHERE p.album=? ORDER BY stamp DESC,p.id DESC LIMIT 1",new String[]{key})){
+            return c.moveToFirst()?c.getBlob(0):null;
+        }
+    }
+    byte[] read(long id){
+        byte[] b;
+        try(Cursor c=db().rawQuery("SELECT image FROM tiles WHERE id=?",new String[]{""+id})){
+            if(!c.moveToFirst())return null;
+            b=c.getBlob(0);
+        }
+        db().execSQL("UPDATE tiles SET used=? WHERE id=?",new Object[]{System.currentTimeMillis(),id});
+        return b;
+    }
+    void write(long id,byte[] b){
+        if(b==null||b.length==0||b.length>524288)return;
+        transaction(()->{
+            db().execSQL("INSERT OR IGNORE INTO tiles VALUES(?,?,?)",new Object[]{id,System.currentTimeMillis(),b});
+            while(bytes()>LIMIT)db().execSQL(EVICT);
+        });
+    }
+    long tileId(String key,int pos){
+        try(Cursor c=db().rawQuery("SELECT id FROM photos WHERE album=? AND ref=?",new String[]{key,""+pos})){
+            if(!c.moveToFirst())throw new IllegalStateException();
+            return c.getLong(0);
+        }
+    }
+    boolean cached(long id){
+        return DatabaseUtils.longForQuery(db(),"SELECT EXISTS(SELECT 1 FROM tiles WHERE id=?)",new String[]{""+id})!=0;
+    }
+}

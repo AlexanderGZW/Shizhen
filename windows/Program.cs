@@ -93,7 +93,7 @@ namespace Shizhen {
       return session.code;
     }
     static JavaScriptSerializer Json(){return new JavaScriptSerializer{MaxJsonLength=int.MaxValue};}
-    static readonly string[] args=Environment.GetCommandLineArgs().Skip(1).ToArray();
+    static readonly string[] args=Environment.GetCommandLineArgs().Skip(1).Where(a=>a!="--tray").ToArray();
     [DllImport("user32.dll")]static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [STAThread]
     static void Main(){
@@ -107,7 +107,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.7  ·  本地智能选片";
+      Text="拾帧 0.8  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -122,7 +122,7 @@ namespace Shizhen {
         try{
           Directory.CreateDirectory(user);
           catalog=await Task.Run(()=>new Catalog(user,registry));
-          FormClosed+=delegate{homeTimer.Stop();HomeClose();if(sharing!=null)sharing.Dispose();Originals.Release();catalog.Dispose();};
+          FormClosed+=delegate{DisposeResident();homeTimer.Stop();HomeClose();if(sharing!=null)sharing.Dispose();Originals.Release();catalog.Dispose();};
           var options=new CoreWebView2EnvironmentOptions("--disable-background-networking --disable-component-update --disable-sync");
           var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(user,"View"),options);
           await view.EnsureCoreWebView2Async(env);
@@ -141,7 +141,7 @@ namespace Shizhen {
           core.WebResourceRequested+=Resource;
           core.WebMessageReceived+=Incoming;
            
-          HomeInit();core.Navigate(Home+"index.html");
+          InitResident();HomeInit();core.Navigate(Home+"index.html");
         }catch(Exception e){ MessageBox.Show("无法打开拾帧。请检查图库目录权限和 WebView2 运行时。"+Environment.NewLine+e.Message,"拾帧"); Close(); }
       };
     }
@@ -249,6 +249,10 @@ namespace Shizhen {
           return result.Values.ToList();
         });
         if(canceled||IsDisposed)return;
+        if(automatic&&homeBatch!=null){
+          var imported=new HashSet<string>(list.Select(e=>e.path),StringComparer.OrdinalIgnoreCase);
+          homeBatch=homeBatch.Where(t=>imported.Contains(t.file)).ToArray();
+        }
         await Task.Run(()=>catalog.Register(list));
         if(canceled||IsDisposed)return;
         string title=list.Count>0?list[0].folder:"";
@@ -285,7 +289,14 @@ namespace Shizhen {
             try{
               object reply;
               switch(data["op"]){
-                case "homeInfo":case "homeStart":case "homeOff":case "homePause":case "homeResume":case "homeAck":reply=HomeAction(data);break;
+                case "homeVerify":case "homeRecover":
+                  if(homeStore.record==null||!homeStore.Exists)throw new IOException("尚未配对");
+                  string dest=data["op"]=="homeRecover"?PickFolder.Open(Handle):null;
+                  if(dest==null&&data["op"]=="homeRecover"){reply=null;break;}
+                  string rootDir=Path.Combine(homeStore.record.parent,"拾帧手机原片");
+                  cancelScan=false;
+                  reply=await Task.Run(()=>catalog.Inspect(rootDir,dest,()=>cancelScan));break;
+                case "tray":case "startup":case "homeInfo":case "homeStart":case "homeOff":case "homePause":case "homeResume":case "homeAck":reply=HomeAction(data);break;
                 case "homeImport":reply=await HomeImport();break;
                 case "nets":reply=SyncSession.Networks();break;
                 case "receive":case "share":reply=BeginSharing(data);break;

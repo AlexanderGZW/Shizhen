@@ -9,8 +9,8 @@ using System.Text;
 using System.Windows.Forms;
 [assembly:AssemblyTitle("拾帧 · 本地智能选片")]
 [assembly:AssemblyProduct("Shizhen")]
-[assembly:AssemblyVersion("0.7.0.0")]
-[assembly:AssemblyFileVersion("0.7.0.0")]
+[assembly:AssemblyVersion("0.8.0.0")]
+[assembly:AssemblyFileVersion("0.8.0.0")]
 static class Starter {
   static string Quote(string a){
     int tail=a.Length-a.TrimEnd('\\').Length;
@@ -36,6 +36,7 @@ static class Starter {
           }
         }
         string app=Path.Combine(dest,"Shizhen.exe");
+        Environment.SetEnvironmentVariable("SHIZHEN_LAUNCHER",Application.ExecutablePath);
         Process.Start(new ProcessStartInfo(app,String.Join(" ",args.Select(Quote))){UseShellExecute=false,WorkingDirectory=dest});
       }
     }catch(Exception ex){MessageBox.Show("启动失败，请检查磁盘空间和文件完整性。\n"+ex.Message,"拾帧");}

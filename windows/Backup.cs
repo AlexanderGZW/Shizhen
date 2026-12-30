@@ -13,7 +13,7 @@ namespace Shizhen {
   // (including the private key and client credential) for this Windows user.
   sealed class BackupStore {
     public sealed class Data {
-      public string ip,parent,pfx,token,peer;
+      public string ip,parent,pfx,token,peer,adapter;
       public int port;
       public bool paused;
     }
@@ -37,21 +37,6 @@ namespace Shizhen {
     internal void Delete(){
       lock(gate){File.Delete(path);File.Delete(path+".tmp");File.Delete(path+".queue");record=null;}
     }
-    // Append only after the receiver has a complete file. A restart before
-    // catalog commit will replay this list through the existing catalog cache.
-    internal void Queue(string filename){
-      lock(gate)File.AppendAllText(path+".queue",Path.GetFileName(filename)+"\n",Encoding.UTF8);
-    }
-    internal string[] Pending(){
-      lock(gate)return !File.Exists(path+".queue")?new string[0]:File.ReadAllLines(path+".queue");
-    }
-    internal void Ack(int n){
-      lock(gate){
-        var rest=Pending().Skip(n).ToArray();
-        if(rest.Length==0)File.Delete(path+".queue");
-        else{File.WriteAllLines(path+".tmp",rest,Encoding.UTF8);File.Replace(path+".tmp",path+".queue",null);}
-      }
-    }
   }
 
   partial class MainWindow {
@@ -59,32 +44,42 @@ namespace Shizhen {
     SyncSession homeSession;
     readonly Timer homeTimer=new Timer{Interval=30000};
     string homeMessage="";
-    int homeBatch;
-    bool receiving;
+    Catalog.Ticket[] homeBatch;
+    bool receiving,reserving;
     void HomeInit(){
       homeStore=new BackupStore(user);
-      homeTimer.Tick+=delegate{HomeRestore();};
+      homeTimer.Tick+=delegate{
+        var old=homeSession;HomeRestore();
+        if(old!=homeSession)Send(new{type="homeUpdate"});
+      };
       homeTimer.Start();
       HomeRestore();
     }
     void HomeClose(){
-      var s=homeSession;homeSession=null;receiving=false;
+      var s=homeSession;homeSession=null;receiving=false;reserving=false;
       if(s!=null)s.Dispose();
     }
     void HomeRestore(){
-      if(homeSession!=null&&!homeSession.Stopped||!homeStore.Exists)return;
+      if(!homeStore.Exists)return;
       try{
         if(homeStore.record==null)homeStore.Read();
         var data=homeStore.record;
         if(data.paused){homeMessage="自动接收已暂停";return;}
-        if(!Directory.Exists(Path.Combine(data.parent,"拾帧手机原片")))throw new IOException();
-        var adapter=SyncSession.Networks().FirstOrDefault(a=>a.ip==data.ip);
+        if(!Directory.Exists(Path.Combine(data.parent,"拾帧手机原片"))){HomeClose();throw new IOException();}
+        var nets=SyncSession.Networks();
+        var adapter=nets.FirstOrDefault(a=>a.ip==data.ip&&(String.IsNullOrEmpty(data.adapter)||a.adapter==data.adapter));
+        if(adapter==null&&!string.IsNullOrEmpty(data.adapter))adapter=nets.FirstOrDefault(a=>a.adapter==data.adapter);
+        if(homeSession!=null&&!homeSession.Stopped){
+          if(adapter!=null&&adapter.ip==data.ip)return;
+          HomeClose();
+        }
         if(adapter==null)throw new IOException();
         HomeListen(adapter,data.parent);
+        if(data.adapter!=adapter.adapter||data.ip!=adapter.ip){data.adapter=adapter.adapter;data.ip=adapter.ip;homeStore.Save();}
       }catch{homeMessage="未能恢复接收，请检查原网卡、地址、端口和磁盘。每 30 秒重试。";}
     }
     void HomeListen(SyncSession.Port net,string parent){
-      var box=new Inbox(parent);
+      var box=new Inbox(parent);catalog.MigrateInbox(user,box.root);
       SyncSession s=null;
       s=new SyncSession(catalog,net,new string[0],new string[0],(action,id,value)=>{
         try{BeginInvoke(new Action(()=>{
@@ -92,7 +87,8 @@ namespace Shizhen {
           if(action=="expired"){
             HomeClose();homeMessage="配对已过期或网络已断开";
             if(!homeStore.Exists)homeStore.record=null;
-          }else if(action=="connected"){
+          }else if(action=="reserved"){reserving=true;homeMessage="请在手机上完成授权并确认，十分钟后自动取消";}else if(action=="connected"){
+            reserving=false;
             receiving=true;homeMessage="手机已连接 · 正在核对增量";
           }else if(action=="idle"||action=="delivered"){
             receiving=false;
@@ -112,7 +108,7 @@ namespace Shizhen {
       bool paired=homeStore.Exists;
       return new{paired=paired,active=listening,paused=d!=null&&d.paused,receiving=receiving,
         note=homeMessage,ip=d==null?"":d.ip,root=d==null?"":Path.Combine(d.parent,"拾帧手机原片"),
-        code=listening&&!paired?homeSession.code:null,waiting=paired?homeStore.Pending().Length:0};
+        reserving=reserving,code=listening&&!paired&&!reserving?homeSession.code:null,waiting=paired&&d!=null?catalog.Waiting(Path.Combine(d.parent,"拾帧手机原片")):0,tray=trayMode,startup=AutoStart(),warning=homeSession==null?"":homeSession.Warning};
     }
     object HomeAction(Dictionary<string,string> m){
       switch(m["op"]){
@@ -123,24 +119,26 @@ namespace Shizhen {
           string parent=PickFolder.Open(Handle,true);
           if(parent==null)return null;
           HomeListen(net,parent);break;
-        case "homeOff":HomeClose();homeStore.Delete();homeMessage="已解除配对，已接收的原片仍在电脑";break;
+        case "homeOff":HomeClose();homeBatch=null;homeStore.Delete();homeMessage="已解除配对，已接收的原片仍在电脑";break;
         case "homePause":case "homeResume":
           if(!homeStore.Exists||homeStore.record==null)throw new IOException("请重新配对");
           HomeClose();homeStore.record.paused=m["op"]=="homePause";homeStore.Save();HomeRestore();break;
-        case "homeAck":if(homeBatch>0)homeStore.Ack(homeBatch);homeBatch=0;break;
+        case "homeAck":if(homeBatch!=null)catalog.AckInbox(homeBatch);homeBatch=null;break;
+        case "tray":ToggleTray();break;
+        case "startup":SetAutoStart(!AutoStart());break;
       }
       return HomeStatus();
     }
     async Task<bool> HomeImport(){
       if(busy||sharing!=null||receiving||!homeStore.Exists||homeStore.record==null)return false;
+      string root=Path.Combine(homeStore.record.parent,"拾帧手机原片");
+      if(!Directory.Exists(root))return false;
       var box=new Inbox(homeStore.record.parent);
-      var pendingFiles=homeStore.Pending();
-      var files=pendingFiles.Where(n=>n.Length>0&&n==Path.GetFileName(n)&&!n.Contains(":")&&supported.Contains(Path.GetExtension(n).ToLowerInvariant()))
-        .Distinct(StringComparer.OrdinalIgnoreCase).Select(n=>Path.Combine(box.root,n))
-        .Where(n=>File.Exists(n)&&(File.GetAttributes(n)&FileAttributes.ReparsePoint)==0).ToArray();
-      if(files.Length==0)return false;
-      homeBatch=pendingFiles.Length;
-      await Import(files,box,true);return true;
+      var batch=await Task.Run(()=>catalog.SelectInbox(box.root));
+      if(busy||sharing!=null||receiving||IsDisposed||homeStore.record==null||batch.Length==0)return false;
+      homeBatch=batch;
+      await Import(batch.Select(t=>t.file).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),box,true);
+      return true;
     }
   }
 }

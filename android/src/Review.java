@@ -75,7 +75,7 @@ public final class Review extends Activity {
     void home(String note){
         stopCamera();disconnect();setup=null;
         title("拾帧   /   手机选片",null);
-        state(note.isEmpty()?"局域网连接   ·   0.7 测试版":note);
+        state(note.isEmpty()?"局域网连接   ·   0.8 测试版":note);
         ScrollView scroll=new ScrollView(this);LinearLayout view=box(1);scroll.addView(view);root.addView(scroll,layout(-1,0,1));
         view.addView(new Space(this),layout(-1,dp(30),0));
         view.addView(text("无线导入与选片",27,INK));
@@ -131,7 +131,7 @@ public final class Review extends Activity {
                             LuminanceSource src=new PlanarYUVLuminanceSource(bytes,sz.width,sz.height,0,0,sz.width,sz.height,false);
                             qr=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src))).getText();
                         }catch(Exception ignored){return;}
-                        if(qr.startsWith("SZ5|")||qr.startsWith("SZ6|")||qr.startsWith("SZ7|")){stopCamera();join(qr);}
+                        if(qr.startsWith("SZ5|")||qr.startsWith("SZ6|")||qr.startsWith("SZ7|")||qr.startsWith("SZ8|")){stopCamera();join(qr);}
                         else state("请扫描拾帧电脑端的二维码");
                     });camera.startPreview();
                 }catch(Exception ex){main.post(()->home("无法使用相机，请粘贴配对串"));}

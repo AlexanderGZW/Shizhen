@@ -41,11 +41,19 @@ namespace Shizhen {
       if(!bySize.TryGetValue(length,out group))bySize[length]=group=new List<string>();
       group.Add(file);
     }
-    static string Hash(Stream file){
+    internal static string Hash(Stream file){
       file.Position=0;
       using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(file)).Replace("-","").ToLowerInvariant();
     }
-    string Match(long size,string digest){
+    internal Func<string,string> lookup;
+    internal string Match(long size,string digest){
+      if(lookup!=null){
+        var name=lookup(digest);
+        if(!string.IsNullOrEmpty(name)&&Path.GetFileName(name)==name){
+          var cached=Path.Combine(root,name);
+          if(File.Exists(cached)&&new FileInfo(cached).Length==size&&Catalog.Healthy(cached,digest))return cached;
+        }
+      }
       if(!indexed){
         foreach(var f in new DirectoryInfo(root).EnumerateFiles()){
           if((f.Attributes&FileAttributes.ReparsePoint)==0&&allowed.Contains(f.Extension.ToLowerInvariant()))Add(f.Length,f.FullName);
@@ -106,12 +114,12 @@ namespace Shizhen {
         var prior=box.Match(size,digest);
         if(prior!=null){
           lock(box.gate){box.completed.Add(prior);box.skipped++;}
-          signal("received",prior,"");return new{status="duplicate"};
+          signal("received",prior,digest);return new{status="duplicate"};
         }
         temp=Path.Combine(box.root,".sz-"+digest+".part");
         if(File.Exists(temp)&&(File.GetAttributes(temp)&FileAttributes.ReparsePoint)!=0)return Fail("storage");
         var drive=new DriveInfo(Path.GetPathRoot(temp));
-        if(drive.AvailableFreeSpace<size+67108864L)return Fail("space");
+        if(drive.AvailableFreeSpace<size-(File.Exists(temp)?Math.Min(new FileInfo(temp).Length,size):0)+67108864L)return Fail("space");
         file=new FileStream(temp,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,131072);
         if(file.Length>size)file.SetLength(0);
         file.Position=file.Length;
@@ -153,10 +161,11 @@ namespace Shizhen {
             if(j>30000)return Fail("limit");
             target=Path.Combine(box.root,Path.GetFileNameWithoutExtension(name)+" ("+j+")"+ext);
           }
+          signal("staging",target,digest);
           File.Move(temp,target);
           box.saved++;box.Add(size,target);box.completed.Add(target);name=target;
         }
-        signal("received",name,"");
+        signal("received",name,digest);
         return new{status="saved"};
       }
     }

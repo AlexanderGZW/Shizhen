@@ -63,6 +63,19 @@ namespace Shizhen {
           Check(!File.Exists(Path.Combine(root,"escape.jpg")),"restricted folder");
           Console.WriteLine("PASS | wireless transfer, interrupted 512 KiB chunk, resume, hash mismatch, retry, dedup, collision and paths");
         }
+        var journal=Path.Combine(root,"home07.bin.queue");
+        File.WriteAllLines(journal,new[]{"同名.jpg","missing.jpg","同名 (2).jpg"});
+        db.MigrateInbox(root,box.root);
+        var todo=db.SelectInbox(box.root);
+        Check(todo.Length==2,"two available");
+        db.Receipt(box.root,"later.jpg","",false);
+        db.AckInbox(todo);
+        Check(db.Waiting(box.root)==2,"missing and concurrent rows must survive");
+        File.Copy(Path.Combine(box.root,"同名.jpg"),Path.Combine(box.root,"missing.jpg"));
+        Check(db.SelectInbox(box.root).Length==1,"restored file ready");
+        db.AckInbox(db.SelectInbox(box.root));
+        Check(db.Waiting(box.root)==1,"one outstanding row");
+        Console.WriteLine("PASS | migration, individual acknowledgements, missing file recovery, concurrent arrivals");
         var store=new BackupStore(root);
         var lan=new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")};
         var process=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
@@ -70,19 +83,27 @@ namespace Shizhen {
         using(var test=Process.Start(process)){
           using(var first=new SyncSession(db,lan,new string[0],new string[0],(a,b,c)=>{},new Inbox(root),store)){
             Check(!store.Exists,"unpaired listener persisted");
+            var nonce=System.Text.Encoding.ASCII.GetBytes("SHIZHEN8"+new string('n',32));
+            using(var h=new HMACSHA256(System.Text.Encoding.ASCII.GetBytes(first.code.Split('|')[4])))
+              Check(first.DiscoveryReply(nonce,IPAddress.Loopback).SequenceEqual(h.ComputeHash(nonce)),"discovery response");
+            Check(first.DiscoveryReply(nonce,IPAddress.Parse("192.0.2.1"))==null,"discovery subnet");
             test.StandardInput.WriteLine(first.code);
+            Check(test.StandardOutput.ReadLine()=="reserved"&&!store.Exists,"no binding on scan");
+            test.StandardInput.WriteLine("confirm");
             Check(test.StandardOutput.ReadLine()=="restart"&&store.Exists,"first backup");
           }
           var saved=new BackupStore(root);saved.Read();
-          Check(saved.Pending().Single()=="backup.jpg"&&saved.record.peer==store.record.peer,"durable pairing and queue");
+          Check(db.Waiting(box.root)==2&&saved.record.peer==store.record.peer,"durable pairing and queue");
           using(var second=new SyncSession(db,lan,new string[0],new string[0],(a,b,c)=>{},new Inbox(root),saved)){
             test.StandardInput.WriteLine("restored");
+            Check(test.StandardOutput.ReadLine()=="discovered","address failover via UDP");
+            Console.WriteLine("PASS | simulated IP change, UDP discovery over loopback, pinned TLS reconnect");
             Check(test.StandardOutput.ReadLine()=="paired","restored pin and peer");
-            saved.Ack(1);Check(saved.Pending().Length==1,"concurrent queue append");
+            Check(db.Waiting(box.root)==2,"idempotent retry");
           }
           saved.Delete();test.StandardInput.WriteLine("closed");
           Check(test.StandardOutput.ReadLine()=="unpaired"&&test.WaitForExit(6000)&&test.ExitCode==0,"revoke");
-          Check(!saved.Exists&&saved.Pending().Length==0&&File.Exists(Path.Combine(box.root,"backup.jpg")),"retention");
+          Check(!saved.Exists&&db.Waiting(box.root)==2&&File.Exists(Path.Combine(box.root,"backup.jpg")),"retention");
           Console.WriteLine("PASS | home pair, DPAPI restart, reject second phone, repeat backup, queue, revoke and retention");
         }
         Console.WriteLine("PASS | TLS pin, pairing, private thumbnail page, two-way sync, conflict, reconnect, single device, revoke, undo and export verification");

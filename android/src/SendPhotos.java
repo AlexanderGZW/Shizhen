@@ -37,6 +37,7 @@ final class SendPhotos {
     }
     static class Rejected extends Exception{Rejected(String reason){super(reason);}}
     Runnable guard;
+    java.util.function.LongConsumer progressUpdate;
     SendPhotos(ContentResolver source,Link peer,Runnable check){ui=null;link=peer;resolver=source;guard=check;}
     SendPhotos(Review activity,Link peer){ui=activity;link=peer;resolver=ui.getContentResolver();}
     void post(Runnable r){ui.main.post(()->{if(!stopped&&ui.sender==this)r.run();});}
@@ -195,6 +196,7 @@ final class SendPhotos {
                 JSONObject ack=new JSONObject(link.send("BLOCK "+offset+" "+n,buffer,n));
                 offset+=n;
                 if(!result(ack).equals("ok")||ack.getLong("offset")!=offset)throw new IOException();
+                if(progressUpdate!=null&&(offset%(4L*1024*1024)==0||offset==it.size))progressUpdate.accept(offset);
                 int pct=(int)(offset*100/it.size);update((resumed?"断点续传":"正在发送")+" · "+pct+"%",pct);
             }
         }

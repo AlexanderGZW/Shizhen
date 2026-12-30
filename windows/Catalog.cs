@@ -64,7 +64,7 @@ namespace Shizhen {
       Exec("PRAGMA busy_timeout=6000");
       Exec("PRAGMA journal_mode=WAL");
       Exec("PRAGMA synchronous=FULL");
-      Exec("PRAGMA foreign_keys=ON");
+      Exec("PRAGMA foreign_keys=ON");InitReceipts();
       Exec("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
       Exec("CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,pathkey TEXT NOT NULL,data TEXT NOT NULL)");
       Exec("CREATE INDEX IF NOT EXISTS ix_path ON sources(pathkey)");

@@ -1,4 +1,4 @@
-param([string]$Jdk=$env:JAVA_HOME,[string]$Sdk=$env:ANDROID_HOME,[string]$Tools,[string]$Platform,[string]$Key)
+param([string]$Jdk=$env:JAVA_HOME,[string]$Sdk=$env:ANDROID_HOME,[string]$Tools,[string]$Platform,[string]$Key,[switch]$Release,[string]$KeyAlias)
 $ErrorActionPreference='Stop'
 Push-Location $PSScriptRoot
 try {
@@ -6,6 +6,7 @@ try {
  if(!$Platform){$Platform=Join-Path $Sdk 'platforms\android-35\android.jar'}
  $Jdk=(Resolve-Path -LiteralPath $Jdk).Path
  $java=Join-Path $Jdk 'bin\java.exe'
+ if($Release -and (!$Key -or !(Test-Path -LiteralPath $Key) -or !$KeyAlias -or $KeyAlias -eq 'shizhen-test' -or !$env:SHIZHEN_STORE_PASS -or !$env:SHIZHEN_KEY_PASS)){throw 'Release requires a production key, alias and signing environment variables.'}
  if(!$Key){$Key=Join-Path $env:USERPROFILE '.android\shizhen-test.keystore'}
  function Assert-MobileBuild([string]$stage){if($LASTEXITCODE -ne 0){throw "$stage failed"}}
  $tmp=Join-Path $PSScriptRoot ('build\'+[guid]::NewGuid().ToString('N'))
@@ -15,7 +16,7 @@ try {
  Assert-MobileBuild 'resources'
  & "$Tools\aapt2.exe" link -I $Platform -A assets --manifest AndroidManifest.xml -o "$tmp\base.apk" "$tmp\res.zip"
  Assert-MobileBuild 'manifest'
- & "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$tmp\classes" src\Link.java src\Review.java src\SendPhotos.java src\BackupJob.java src\HomeSetup.java
+ & "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$tmp\classes" src\Link.java src\Review.java src\SendPhotos.java src\BackupJob.java src\Ledger.java src\HomeSetup.java
  Assert-MobileBuild 'javac'
  & "$Jdk\bin\jar.exe" cf "$tmp\app.jar" -C "$tmp\classes" .
  Assert-MobileBuild 'jar'
@@ -30,8 +31,13 @@ try {
   & "$Jdk\bin\keytool.exe" -genkeypair -noprompt -keystore $Key -alias shizhen-test -keyalg RSA -keysize 3072 -validity 3650 -storepass android -keypass android -dname "CN=Shizhen Local Test"
   Assert-MobileBuild 'test key'
  }
- $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.7-Android.apk'
- & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias shizhen-test --ks-pass pass:android --out $out "$tmp\aligned.apk"
+ $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.8-Android.apk'
+ if($Release){
+  $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.8-Android-release.apk'
+  & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias $KeyAlias --ks-pass env:SHIZHEN_STORE_PASS --key-pass env:SHIZHEN_KEY_PASS --out $out "$tmp\aligned.apk"
+ }else{
+  & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias shizhen-test --ks-pass pass:android --out $out "$tmp\aligned.apk"
+ }
  Assert-MobileBuild 'sign'
  & $java -jar "$Tools\lib\apksigner.jar" verify --verbose $out
  Assert-MobileBuild 'verify'

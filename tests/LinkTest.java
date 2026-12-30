@@ -46,8 +46,10 @@ public class LinkTest{
   public static void main(String[] args)throws Exception{
     Scanner input=new Scanner(System.in);
     String code=input.nextLine();String[] fields=code.split("\\|");
-    if(code.startsWith("SZ7|")){
-      Link home=new Link(code);verify(home.connect().contains("\"protocol\":7"));
+    if(code.startsWith("SZ8|")){
+      Link home=new Link(code);verify(home.prepare().contains("pending"));home.disconnect();
+      System.out.println("reserved");verify(input.nextLine().equals("confirm"));
+      verify(home.connect().contains("\"protocol\":7"));
       byte[] item=new byte[2048];item[0]=-1;item[1]=-40;item[2]=-1;
       String offer=open("backup.jpg",item);
       verify(home.call(offer).contains("ready"));
@@ -57,8 +59,16 @@ public class LinkTest{
       System.out.println("restart");verify(input.nextLine().equals("restored"));
       deny(code);
       Link again=new Link(code,home.client);
+      again.address="127.0.0.2";
+      try{again.connect();throw new AssertionError("old endpoint active");}catch(IOException offline){}
+      again.disconnect();
+      String replacement=again.discover(socket->{},"127.0.0.1");
+      verify("127.0.0.1".equals(replacement));again.address=replacement;
+      System.out.println("discovered");
       verify(again.connect().contains("\"protocol\":7"));
       verify(again.call(offer).contains("duplicate"));
+      verify(again.call("CHECK "+offer.split(" ")[1]+" 2048").contains("verified"));
+      verify(again.call("CHECK "+offer.split(" ")[1]+" 2047").contains("missing"));
       verify(again.call("DONE").contains("done"));again.close();
       System.out.println("paired");verify(input.nextLine().equals("closed"));
       try{again=new Link(code,home.client);again.connect();throw new AssertionError("still listening");}

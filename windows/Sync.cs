@@ -34,10 +34,11 @@ namespace Shizhen {
   }
   // One explicitly selected, immutable list of opaque local row identifiers.
   // Peers address items only by their position in that list.
-  sealed class SyncSession:IDisposable {
+  sealed partial class SyncSession:IDisposable {
     public sealed class Port {
       public string ip,label;
       internal IPAddress mask;
+      internal string adapter;
     }
     static bool Local(IPAddress ip){
       var b=ip.GetAddressBytes();
@@ -50,7 +51,7 @@ namespace Shizhen {
         try{
           foreach(var a in nic.GetIPProperties().UnicastAddresses){
             if(!Local(a.Address)||a.IPv4Mask==null||a.IPv4Mask.Equals(IPAddress.Any))continue;
-            result.Add(new Port{ip=a.Address.ToString(),label=nic.Name+" · "+a.Address,mask=a.IPv4Mask});
+            result.Add(new Port{adapter=nic.Id,ip=a.Address.ToString(),label=nic.Name+" · "+a.Address,mask=a.IPv4Mask});
           }
         }catch(NetworkInformationException){}
       }
@@ -108,14 +109,16 @@ namespace Shizhen {
       try{listener.Start(4);}catch{certificate.Dispose();throw;}
       string fingerprint;
       using(var sha=SHA256.Create())fingerprint=B64(sha.ComputeHash(certificate.RawData));
-      if(home!=null&&saved==null)home.record=new BackupStore.Data{ip=adapter.ip,parent=Directory.GetParent(receiver.root).FullName,
+      if(home!=null&&saved==null)home.record=new BackupStore.Data{ip=adapter.ip,adapter=adapter.adapter,parent=Directory.GetParent(receiver.root).FullName,
         port=((IPEndPoint)listener.LocalEndpoint).Port,token=token,pfx=Convert.ToBase64String(certificate.Export(X509ContentType.Pfx))};
-      code=(home!=null?"SZ7|":receiver==null?"SZ5|":"SZ6|")+host+"|"+((IPEndPoint)listener.LocalEndpoint).Port+"|"+fingerprint+"|"+token;
+      Discovery();
+      code=(home!=null?"SZ8|":receiver==null?"SZ5|":"SZ6|")+host+"|"+((IPEndPoint)listener.LocalEndpoint).Port+"|"+fingerprint+"|"+token;
       timer=new Timer(_=>Expire(),null,2000,2000);
       new Thread(Accept){IsBackground=true}.Start();
     }
     bool Expired(){
       if(home!=null&&peer!=null)return false;
+      if(reserved!=null)return DateTime.UtcNow>reservation;
       return DateTime.UtcNow-started>TimeSpan.FromMinutes(peer==null?2:120);
     }
     void Expire(){lock(gate){if(disposed||!Expired())return;Dispose();}signal("expired","","");}
@@ -152,10 +155,12 @@ namespace Shizhen {
       Action<string,string,string> report=(action,id,n)=>signal(action,action=="received"?"":id,n);
       if(home!=null){
         int count=0;
-        lock(gate){if(disposed)return;active=box=new Inbox(home.record.parent);}
+        lock(gate){if(disposed)return;active=box=new Inbox(home.record.parent);box.lookup=hash=>catalog.CachedPath(box.root,hash);}
         report=(action,id,n)=>{
-          if(action=="received"&&id.Length>0){
-            lock(gate){if(disposed)throw new IOException();home.Queue(id);}
+          if(action=="staging"||action=="received"&&id.Length>0){
+            if(disposed)throw new IOException();
+            catalog.Receipt(box.root,System.IO.Path.GetFileName(id),n,action=="staging");
+            if(action=="staging")return;
             count++;if(count==1||count%25==0)signal(action,count.ToString(),"");
           }
         };
@@ -170,7 +175,13 @@ namespace Shizhen {
           }
           object answer;
           try{
-            if(a[0]=="OPEN")answer=tx.Begin(a);
+            if(home!=null&&a.Length==3&&a[0]=="CHECK"){
+              long length;
+              if(!long.TryParse(a[2],out length)||length<16||length>Inbox.MaxSize||a[1].Length!=64)return;
+              string found=box.Match(length,a[1]);
+              if(found!=null)catalog.Receipt(box.root,Path.GetFileName(found),a[1],false);
+              answer=new{status=found==null?"missing":"verified"};
+            }else if(a[0]=="OPEN")answer=tx.Begin(a);
             else if(a[0]=="BLOCK"&&a.Length==3){
               int n;long offset;
               if(!int.TryParse(a[2],out n)||n<1||n>Inbox.Chunk||!long.TryParse(a[1],out offset))return;
@@ -195,11 +206,19 @@ namespace Shizhen {
         using(var tls=new SslStream(client.GetStream(),false)){
           tls.AuthenticateAsServer(certificate,false,SslProtocols.Tls12,false);
           string[] hello=Receive(tls).Split(' ');
+          if(home!=null&&hello.Length==3&&hello[0]=="PREP8"&&Equal(hello[1],token)&&hello[2].Length==43){
+            lock(gate){
+              if(disposed||Expired()||peer!=null||reserved!=null&&!Equal(reserved,hello[2]))return;
+              if(reserved==null){reserved=hello[2];reservation=DateTime.UtcNow.AddMinutes(10);}
+            }
+            signal("reserved","","");Reply(tls,new{status="pending",protocol=8});return;
+          }
           if(hello.Length!=3||hello[0]!=(home!=null?"HOME7":receiver==null?"HELLO":"SEND6")||!Equal(hello[1],token)||hello[2].Length!=43)return;
           lock(gate){
             if(disposed||Expired()||peer!=null&&!Equal(peer,hello[2]))return;
             if(home!=null&&peer==null){
-              home.record.peer=hello[2];home.Save();
+              if(reserved==null||!Equal(reserved,hello[2]))return;
+              home.record.peer=hello[2];home.Save();reserved=null;
             }
             peer=hello[2];auth=true;
           }
@@ -207,7 +226,7 @@ namespace Shizhen {
             if(Interlocked.CompareExchange(ref transferOpen,1,0)!=0){auth=false;return;}
             uploading=true;
             signal("connected","","");
-            Reply(tls,new{protocol=home==null?6:7,mode="receive",chunk=Inbox.Chunk});
+            Reply(tls,new{protocol=home==null?6:7,audit=home!=null,mode="receive",chunk=Inbox.Chunk});
             client.ReceiveTimeout=180000;
             Upload(tls);return;
           }
@@ -248,7 +267,7 @@ namespace Shizhen {
     public void Dispose(){
       lock(gate){
         if(disposed)return;
-        disposed=true;if(active!=null)active.Stop();if(receiver!=null)receiver.Stop();timer.Dispose();listener.Stop();
+        disposed=true;if(active!=null)active.Stop();if(receiver!=null)receiver.Stop();timer.Dispose();listener.Stop();var udp=discovery;if(udp!=null)udp.Close();
         foreach(var c in clients)c.Close();
         certificate.Dispose();
       }

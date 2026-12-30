@@ -898,7 +898,7 @@ async function refreshHome() {
   const changed = home.active !== next.active || home.paused !== next.paused || home.paired !== next.paired;
   home = next;
   if (changed) side();
-  if (dialog.open && $('homeCard')) { if (home.paired || home.code) homePanel(); else {dialog.close();notify(home.note);} }
+  if (dialog.open && $('homeCard')) { if (home.paired || home.code || home.reserving) homePanel(); else {dialog.close();notify(home.note);} }
   clearTimeout(homeTimer);
   if (home.waiting && !home.receiving && !home.paused) homeTimer = setTimeout(organizeHome, 3500);
 }
@@ -908,22 +908,27 @@ async function organizeHome() {
     homeTimer = setTimeout(organizeHome, 8000); return;
   }
   importingHome = true;
-  try { if (!(await db('homeImport'))) notify('有备份等待整理，请检查接收目录'); }
+  try { if (!(await db('homeImport'))) {notify('有备份等待整理，请检查接收目录');homeTimer=setTimeout(organizeHome,120000);} }
   finally { importingHome = false; }
 }
 function homePanel() {
   const code = home.code;
-  const badge = home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
+  const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.7 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
-      home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.8 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+      home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
-    '<p>开启后，每次打开拾帧时恢复接收。请保持电脑开机、拾帧运行和网卡地址不变。支持一部手机，手机与电脑的删除操作互不影响。</p>'+
-    (!home.paired && !code ? '<label class="inputlabel">电脑网络<select id="homeIp">'+home.networks.map(n=>'<option value="'+esc(n.ip)+'">'+esc(n.label)+'</option>').join('')+'</select></label>' : ''),
+    '<p>开启后，每次打开拾帧时恢复接收。请保持电脑开机并运行拾帧。地址变化后自动尝试重新发现。支持一部手机，手机与电脑的删除操作互不影响。</p>'+
+    (home.warning ? '<p>'+esc(home.warning)+'</p>' : '')+
+    (home.paired ? btn('homeVerify','核对电脑副本','ShieldCheck','btn wide')+
+      btn('homeRecover','恢复已记录原片到新目录','Download','btn wide')+
+      btn('tray','关闭窗口后驻留托盘 · '+(home.tray?'开':'关'),'Settings2','btn wide')+
+      btn('startup','登录时自动启动 · '+(home.startup?'开':'关'),'Settings2','btn wide') : '')+
+    (!home.paired && !code && !home.reserving ? '<label class="inputlabel">电脑网络<select id="homeIp">'+home.networks.map(n=>'<option value="'+esc(n.ip)+'">'+esc(n.label)+'</option>').join('')+'</select></label>' : ''),
     home.paired ? btn('homeForget','解除配对','','btn danger')+btn(home.paused?'homeResume':'homePause',home.paused?'继续接收':'暂停接收')+btn('close','完成','','btn prime') :
-    code ? btn('homeOff','取消配对') : btn('close','取消')+btn('homeStart','选择位置并配对','Link2','btn prime'), !!code);
+    code || home.reserving ? btn('homeOff','取消配对') : btn('close','取消')+btn('homeStart','选择位置并配对','Link2','btn prime'), !!code || home.reserving);
   if (code) {
     const qr=qrcode(0,'M');qr.addData(code);qr.make();
     $('pairQR').innerHTML=qr.createSvgTag(5,20);
@@ -937,7 +942,7 @@ async function changeHome(a) {
     if (!value) return;
     home=value;side();
     if (a==='homeOff') { dialog.close();notify(home.note);return; }
-    if (!home.paired && !home.code) {
+    if (!home.paired && !home.code && !home.reserving) {
       home.networks=await db('nets');
       if (!home.networks.length) return notify('请先连接家庭网络');
     }
@@ -1003,7 +1008,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.7，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.8，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1265,13 +1270,16 @@ function prefs() {
     <label class="check"><input id="prefQuick" type="checkbox" ${localStorage.peek === '1' ? 'checked' : ''}>默认仅读取预览</label>
     <label class="inputlabel">并行处理<select id="workers"><option value="2">2 张</option><option value="1" ${localStorage.workers === '1' ? 'selected' : ''}>1 张</option></select></label>
     <p>低内存电脑或网络盘可选 1 张，降低峰值占用。</p>
+      <h3>电脑后台接收</h3>
+      <label class="check"><input type="checkbox" id="stayResident" ${home.tray?'checked':''}>关闭窗口后驻留托盘</label>
+      <label class="check"><input type="checkbox" id="loginRun" ${home.startup?'checked':''}>登录时自动启动拾帧</label>
     <h3>本机图库</h3>
     <p>${all.reduce((s, a) => s + a.count, 0).toLocaleString()} 张照片 · ${stats[0]} 份缩略图 · ${(stats[1] / 1048576).toFixed(1)} MB</p>
     ${lastReport ? '<p>上次处理 ' + lastReport.total + ' 张 · 缓存复用 ' + lastReport.cached + ' 张 · 用时 ' + fmt(lastReport.elapsed) + '</p>' : ''}
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.7</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.8</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1445,10 +1453,26 @@ document.addEventListener('click', async (e) => {
       send('stop');
       dialog.close();
       break;
-    case 'homePanel':case 'homeStart':case 'homeResume':case 'homePause':case 'homeOff':
+    case 'homeVerify':case 'homeRecover': {
+      modal('正在核对原片','<p>逐张读取已登记的原片并检查内容，耗时取决于图库大小。</p>',btn('cancelList','停止'),true);
+      copyActive=true;
+      try {
+        const r=await db(a);
+        if(!r){await changeHome('homePanel');break;}
+        modal(r.stopped?'检查已停止':r.path?'恢复结果':'电脑副本核对',
+          '<p>登记 '+r.total+' 项 · 内容一致 '+r.ok+' 项 · 缺失或异常 '+r.missing+' 项</p>'+
+          (r.unknown?'<p>另有 '+r.unknown+' 项旧记录只检查了文件是否存在。</p>':'')+
+          (r.names.length?'<p>请在手机选择「核对电脑副本」，检查后可按需补传。</p><div class="filepath">'+r.names.map(esc).join('<br>')+'</div>':'')+
+          (r.path?'<p>已恢复 '+r.copied+' 张 · 写入失败 '+r.failed+' 张</p><div class="filepath">'+esc(r.path)+'</div>':'')+
+          '<p>仅包含家庭备份登记的记录。升级前已入库的照片请从手机核对。</p>',btn('homePanel','返回')+btn('close','完成','','btn prime'));
+      }catch(e){modal('操作未完成','<p>'+esc(e.message)+'</p>',btn('close','关闭'));}
+      finally{copyActive=false;}
+      break;
+    }
+    case 'tray':case 'startup':case 'homePanel':case 'homeStart':case 'homeResume':case 'homePause':case 'homeOff':
       await changeHome(a);break;
     case 'homeForget':
-      modal('解除家庭备份配对？','<p>电脑将停止接收并清除配对和待整理记录。已保存的原片不会删除。请在手机端也关闭自动备份。</p>',btn('homePanel','取消')+btn('homeOff','确认解除','','btn danger'));break;
+      modal('解除家庭备份配对？','<p>电脑将停止接收并清除配对，保留本地接收记录。已保存的原片不会删除。请在手机端也关闭自动备份。</p>',btn('homePanel','取消')+btn('homeOff','确认解除','','btn danger'));break;
     case 'mobile':
       await mobilePanel();
       break;
@@ -1523,6 +1547,8 @@ document.addEventListener('click', async (e) => {
       }
       break;
     case 'savePref':
+      if ($('stayResident').checked !== !!home.tray) home=await db('tray');
+      if ($('loginRun').checked !== !!home.startup) home=await db('startup');
       limit = Number($('limit').value);
       if (grouping !== $('groupMode').value) {
         group = 0;
@@ -1545,7 +1571,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 dialog.oncancel = (e) => {
-  if (busy || copyActive || session?.inbox || ($('homeCard') && home.code)) e.preventDefault();
+  if (busy || copyActive || session?.inbox || ($('homeCard') && (home.code||home.reserving))) e.preventDefault();
   else {
     if ($('listing')) send('stop');
     if (staged) {

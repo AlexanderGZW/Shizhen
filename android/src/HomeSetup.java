@@ -12,7 +12,7 @@ final class HomeSetup {
     final SharedPreferences p;
     String code,network;
     Uri tree;
-    boolean connecting;
+    boolean connecting,trusted;
     LinearLayout view;
     TextView status;
     HomeSetup(Review u){ui=u;p=BackupJob.prefs(ui);}
@@ -23,7 +23,7 @@ final class HomeSetup {
         connecting=true;link.route=n::bindSocket;
         ui.worker.execute(()->{
             try{
-                if(new JSONObject(link.connect()).getInt("protocol")!=7)throw new Exception();
+                if(new JSONObject(link.prepare()).getInt("protocol")!=(link.staged?8:7))throw new Exception();
                 link.disconnect();
                 ui.main.post(()->{if(ui.setup==this){connecting=false;code=value;show();}});
             }catch(Exception e){ui.main.post(()->{if(ui.setup==this)ui.home("无法配对，请在电脑端重新打开家庭备份");});}
@@ -38,7 +38,9 @@ final class HomeSetup {
     final Runnable refresh=new Runnable(){
         public void run(){
             if(ui.setup!=HomeSetup.this||!ui.foreground||status==null)return;
-            status.setText(p.getString("status","等待调度"));
+            String line=p.getString("status","等待调度");
+            if(!p.getBoolean("paused",false)&&!BackupJob.power(ui))line="正在等待充电或电量恢复";
+            status.setText(line+"\n"+p.getString("summary","正在建立备份记录")+"\n最近检查  "+p.getString("lastScan","—")+"   保存  "+p.getString("lastSaved","—")+"\n副本核对  "+p.getString("lastAudit","尚未核对")+p.getString("details",""));
             ui.main.postDelayed(this,2000);
         }
     };
@@ -48,22 +50,32 @@ final class HomeSetup {
         ScrollView sc=new ScrollView(ui);view=ui.box(1);sc.addView(view);ui.root.addView(sc,ui.layout(-1,0,1));
         if(BackupJob.enabled(ui)){
             boolean paused=p.getBoolean("paused",false);
-            ui.state(paused?"已暂停":"已开启  ·  仅限指定 Wi-Fi");
-            view.addView(ui.text(p.getString("ssid",""),22,ui.INK));
+            boolean any=p.getBoolean("trusted",false);
+            ui.state(paused?"已暂停":any?"已开启  ·  仅限已配对电脑":"已开启  ·  仅限指定 Wi-Fi");
+            view.addView(ui.text(any?"可信电脑 · 任意 Wi-Fi":p.getString("ssid",""),22,ui.INK));
             text("电脑  "+p.getString("ip","")+"\n目录  "+p.getString("folder",""));
             status=ui.text("",15,ui.MINT);view.addView(status);refresh.run();
-            if(!BackupJob.precise(ui)||!BackupJob.background(ui))btn("检查位置权限",true,this::settings);
+            if(!any&&(!BackupJob.precise(ui)||!BackupJob.background(ui)))btn("检查位置权限",true,this::settings);
             if(!paused){
                 btn("立即检查增量",true,()->{
-                    if(!p.getString("ssid","").equals(BackupJob.wifi(ui))||BackupJob.wireless(ui)==null){ui.toast("请连接指定 Wi-Fi 并开启系统位置");return;}
-                    BackupJob.now(ui);ui.toast("已请求系统调度");
+                    if(!any&&!p.getString("ssid","").equals(BackupJob.wifi(ui))||BackupJob.wireless(ui)==null){ui.toast("请连接指定 Wi-Fi 并开启系统位置");return;}
+                    BackupJob.manual(ui);ui.toast("已请求系统调度");
                 });
+                btn("核对电脑副本",false,()->new AlertDialog.Builder(ui).setTitle("完整核对当前目录？")
+                    .setMessage("会重新读取手机照片并核对电脑内容，可能耗时较长。缺失副本将单独列出，确认后才补传。")
+                    .setPositiveButton("开始核对",(d,w)->request("audit")).setNegativeButton("取消",null).show());
+                btn("补传缺失与失败项",false,()->new AlertDialog.Builder(ui).setTitle("重新发送缺失与失败项？")
+                    .setMessage("已移出电脑接收目录的照片也可能重新保存。已有同名文件不会被覆盖。")
+                    .setPositiveButton("确认补传",(d,w)->request("repair")).setNegativeButton("取消",null).show());
                 btn("暂停自动备份",false,()->{BackupJob.stop(ui,false);show();});
             }else btn("继续自动备份",true,()->{if(!BackupJob.start(ui))ui.toast("系统未能安排任务");show();});
+            btn("查看脱敏诊断",false,this::diagnostics);
+            toggle("charging","仅在充电时备份",false);
+            toggle("protect","低电量暂停",true);
             btn("解除配对并清除记录",false,()->new AlertDialog.Builder(ui).setTitle("关闭家庭备份？")
                 .setMessage("将取消后台任务、释放目录授权并清除手机备份记录。两端原片均保留。请在电脑端也解除配对。")
                 .setPositiveButton("解除配对",(d,w)->{BackupJob.stop(ui,true);ui.home("已关闭自动备份");}).setNegativeButton("取消",null).show());
-            text("电脑端需保持拾帧运行。手机会在系统允许时检查新增照片，省电或待机可能延后。关闭应用位置权限后将停止发送。");
+            text("电脑端需保持拾帧运行。手机会在系统允许时检查新增照片，省电或待机可能延后。指定网络模式需位置权限。统计范围为最近一次扫描的当前目录，历史确认不代表副本仍然存在。");
             return;
         }
         if(code==null){
@@ -71,7 +83,9 @@ final class HomeSetup {
             text("1   在电脑「手机互联」打开「家庭自动备份」，选择接收位置。\n\n2   手机连家庭 Wi-Fi，返回首页扫描电脑的家庭备份二维码。\n\n3   核对 Wi-Fi 名称并授权一个本地目录。首次备份已有照片，以后自动补传。");
             btn("返回首页扫码",true,()->ui.home("请扫描家庭备份二维码"));return;
         }
-        ui.state("已绑定电脑  ·  "+ui.link.address);
+        ui.state("待确认  ·  "+ui.link.address);
+        btn(trusted?"改用指定家庭 Wi-Fi":"改用可信电脑模式（免位置权限）",false,()->{trusted=!trusted;show();});
+        if(!trusted){
         text("仅用位置权限在后台核对 Wi-Fi 名称，不读取坐标。需开启系统位置，并允许精确位置和后台访问。若不授权，可返回首页使用单次导入。");
         if(!BackupJob.precise(ui)){
             btn("授权读取 Wi-Fi 名称",true,()->ui.requestPermissions(new String[]{"android.permission.ACCESS_COARSE_LOCATION","android.permission.ACCESS_FINE_LOCATION"},71));
@@ -90,6 +104,11 @@ final class HomeSetup {
             btn("系统位置设置",false,()->ui.startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));return;
         }
         view.addView(ui.text("家庭 Wi-Fi  ·  "+network,19,ui.INK));
+        }else{
+            network="";
+            view.addView(ui.text("仅连接已配对电脑",19,ui.INK));
+            text("在任何 Wi-Fi 下，只要能验证已配对电脑就可能发送，不限定家庭网络。不会使用移动数据。");
+        }
         text("请选择本机 DCIM 下的相机目录。仅备份当前层的照片，含拍摄信息。手机删除照片不会删除电脑副本。");
         if(tree!=null)text("已选  "+DocumentsContract.getTreeDocumentId(tree));
         btn(tree==null?"选择备份文件夹":"重新选择目录",tree==null,()->{
@@ -100,17 +119,57 @@ final class HomeSetup {
         });
         if(tree!=null)btn("确认并开启自动备份",true,this::enable);
     }
+    void diagnostics(){
+        String diagnostic="拾帧 0.8 · Android API "+Build.VERSION.SDK_INT+
+            "\n周期任务  "+(ui.getSystemService(android.app.job.JobScheduler.class).getPendingJob(BackupJob.PERIOD)==null?"未安排":"已安排")+
+            "\nWi-Fi  "+(BackupJob.wireless(ui)==null?"不可用":"已连接")+
+            "\n电量条件  "+(BackupJob.power(ui)?"满足":"等待")+
+            "\n模式  "+(p.getBoolean("trusted",false)?"可信电脑":"指定网络")+
+            "\n"+p.getString("status","")+"\n"+p.getString("summary","")+
+            "\n上次保存  "+p.getString("lastSaved","—")+"\n上次核对  "+p.getString("lastAudit","—");
+        new AlertDialog.Builder(ui).setTitle("本机诊断 · 无文件名和地址").setMessage(diagnostic)
+            .setPositiveButton("复制",(d,w)->{
+                ui.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("拾帧诊断",diagnostic));
+                ui.toast("已复制诊断信息");
+            }).setNegativeButton("关闭",null).show();
+    }
+    void request(String action){
+        p.edit().putBoolean(action,true).putString("status","等待系统调度").commit();
+        BackupJob.manual(ui);
+    }
+    void toggle(String key,String label,boolean fallback){
+        boolean value=p.getBoolean(key,fallback);
+        btn(label+(value?"  ·  已开启":"  ·  已关闭"),false,()->{
+            p.edit().putBoolean(key,!value).commit();
+            if(!p.getBoolean("paused",false)){BackupJob.plan(ui,BackupJob.PERIOD);BackupJob.now(ui);}
+            show();
+        });
+    }
     void settings(){ui.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ui.getPackageName())));}
     void folder(Intent data){tree=data.getData();show();}
     void enable(){
-        if(!network.equals(BackupJob.wifi(ui))||!BackupJob.background(ui)||BackupJob.wireless(ui)==null){show();return;}
+        if(!trusted&&(!network.equals(BackupJob.wifi(ui))||!BackupJob.background(ui))||BackupJob.wireless(ui)==null){show();return;}
         try{
             String secret=BackupJob.seal(code+"\n"+ui.link.client);
             ui.getContentResolver().takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if(!p.edit().putString("secret",secret).putString("ssid",network).putString("tree",tree.toString())
+            if(!p.edit().putBoolean("trusted",trusted).putString("secret",secret).putString("ssid",network).putString("tree",tree.toString())
                 .putString("folder",DocumentsContract.getTreeDocumentId(tree)).putString("ip",ui.link.address).putBoolean("paused",true).commit())throw new Exception();
-            if(!BackupJob.start(ui))ui.toast("调度失败，请点击继续自动备份");
-            ui.disconnect();code=null;show();
+            final Link peer=ui.link;
+            peer.route=BackupJob.wireless(ui)::bindSocket;
+            connecting=true;ui.title("正在确认配对",null);ui.state("正在保存备份设置…");
+            ui.worker.execute(()->{
+                boolean ok=false;
+                try{ok=new JSONObject(peer.connect()).getInt("protocol")==7;}catch(Exception ignored){}
+                peer.disconnect();
+                final boolean success=ok;
+                ui.main.post(()->{
+                    if(ui.setup!=this)return;
+                    connecting=false;
+                    if(!success){BackupJob.stop(ui,true);ui.home("确认配对失败，请检查电脑并重新配对");return;}
+                    if(!BackupJob.start(ui))ui.toast("调度失败，请点击继续自动备份");
+                    ui.disconnect();code=null;show();
+                });
+            });
         }catch(Exception e){ui.toast("保存授权失败，请重新选择本地文件夹");}
     }
 }

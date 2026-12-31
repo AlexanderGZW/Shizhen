@@ -8,6 +8,6 @@
     <DefineConstants>LOOPBACK_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Client.cs;../../ios/Link.cs;../../ios/Transfer.cs" />
+    <Compile Include="Client.cs;../../ios/Link.cs;../../ios/Transfer.cs;../../ios/PhotoMigration.cs" />
   </ItemGroup>
 </Project>

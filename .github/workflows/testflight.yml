@@ -1,4 +1,4 @@
-name: TestFlight
+name: TestFlight Beta
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: shizhen-testflight
+  group: shizhen-testflight-beta
   cancel-in-progress: false
 
 jobs:
@@ -23,10 +23,10 @@ jobs:
     if: >-
       github.repository == 'AlexanderGZW/Shizhen' && github.ref == 'refs/heads/ios/iphone-preview' &&
       (github.event_name == 'workflow_dispatch' ||
-       github.event.head_commit.message == '[testflight-check]' ||
-       github.event.head_commit.message == '[testflight-upload]')
+       github.event.head_commit.message == '[beta-check]' ||
+       github.event.head_commit.message == '[beta-upload]')
     runs-on: macos-15
-    environment: testflight
+    environment: testflight-beta
     timeout-minutes: 35
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -49,19 +49,20 @@ jobs:
         run: |
           xcodebuild -version
           dotnet workload install ios --version 10.0.202
-          dotnet restore Shizhen.csproj -r ios-arm64
+          dotnet restore Shizhen.csproj -r ios-arm64 -p:ShizhenChannel=Beta
       - name: Import distribution identity, sign and verify IPA
         env:
-          IOS_P12_B64: ${{ secrets.IOS_P12_B64 }}
-          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
-          IOS_PROFILE_B64: ${{ secrets.IOS_PROFILE_B64 }}
+          BETA_TEAM_ID: ${{ secrets.BETA_TEAM_ID }}
+          IOS_P12_B64: ${{ secrets.BETA_IOS_P12_B64 }}
+          IOS_P12_PASSWORD: ${{ secrets.BETA_IOS_P12_PASSWORD }}
+          IOS_PROFILE_B64: ${{ secrets.BETA_IOS_PROFILE_B64 }}
         run: bash release/sign.sh
       - name: Upload verified build to App Store Connect
         if: >-
           success() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'upload') ||
-          (github.event_name == 'push' && github.event.head_commit.message == '[testflight-upload]'))
+          (github.event_name == 'push' && github.event.head_commit.message == '[beta-upload]'))
         env:
-          ASC_KEY_B64: ${{ secrets.ASC_KEY_B64 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_B64: ${{ secrets.BETA_ASC_KEY_B64 }}
+          ASC_KEY_ID: ${{ secrets.BETA_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.BETA_ASC_ISSUER_ID }}
         run: bash release/upload.sh

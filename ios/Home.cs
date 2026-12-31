@@ -15,6 +15,17 @@ namespace Shizhen.Phone;
 
 internal sealed class Home : UITableViewController
 {
+#if SHIZHEN_BETA && SHIZHEN_STORE
+#error Ambiguous app identity
+#elif SHIZHEN_BETA
+    const string Product = "拾帧 Beta", Bundle = "app.shizhen.lan.beta";
+#elif SHIZHEN_STORE
+    const string Product = "拾帧", Bundle = "app.shizhen.lan.ios";
+#else
+#error Specify an iOS channel
+#endif
+    FolderChoice? folderChoice;
+    bool migrating;
     readonly string spool = Path.Combine(NSSearchPath.GetDirectories(NSSearchPathDirectory.ApplicationSupportDirectory, NSSearchPathDomain.User, true)[0], "ShizhenParts");
     readonly string output = Path.Combine(NSSearchPath.GetDirectories(NSSearchPathDirectory.DocumentDirectory, NSSearchPathDomain.User, true)[0], "拾帧恢复");
     Transfer store = null!;
@@ -39,6 +50,8 @@ internal sealed class Home : UITableViewController
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
+        if (NSBundle.MainBundle.BundleIdentifier != Bundle)
+            throw new InvalidOperationException("Unexpected app identity");
         rows = new Rows(this);
         TableView.Source = rows;
         TableView.RowHeight = UITableView.AutomaticDimension;
@@ -64,16 +77,18 @@ internal sealed class Home : UITableViewController
 
     void Refresh()
     {
-        Title = pair == null ? "拾帧" : downloading ? "原片恢复" : "发送原片";
+        Title = pair == null ? Product : downloading ? "原片恢复" : "发送原片";
         menu.Clear();
-        Add(pair == null ? "局域网原片互传" : "电脑  " + pair.Address, notice, "desktopcomputer");
+        Add(pair == null ? Product + "  ·  0.9.4" : "电脑  " + pair.Address, notice, "desktopcomputer");
         if (job != null) {
-            Add("暂停传输", "保留已完成的文件和续传进度", "pause.circle.fill", () => job?.Cancel());
+            Add(migrating ? "停止迁移" : "暂停传输", migrating ? "保留已完成的文件，可重新导入" : "保留已完成的文件和续传进度", "pause.circle.fill", () => job?.Cancel());
         } else if (ready) {
             if (pair == null) {
                 Add("扫描电脑二维码", "两台设备需接入同一可信局域网", "qrcode.viewfinder", Scan);
                 Add("粘贴配对串", "可在电脑配对窗口展开查看", "doc.on.clipboard", Paste);
-                Add("已恢复的原片", "在「文件 → 我的 iPhone → 拾帧 → 拾帧恢复」查看。卸载应用前请另存。", "folder");
+                Add("导出恢复原片", "转到其他版本前，先复制到应用以外的目录", "square.and.arrow.up", () => Folder(true));
+                Add("导入迁移目录", "选择导出的 Shizhen 文件夹，校验后导入，重复内容跳过", "square.and.arrow.down", () => Folder(false));
+                Add("已恢复的原片", $"文件 → 我的 iPhone → {Product} → 拾帧恢复。卸载前请另存。", "folder");
                 if (Directory.EnumerateFiles(spool, "*.part").Any())
                     Add("清除下载断点", "不影响已恢复的原片", "trash", () => Confirm("清除未完成的下载？", "下次需要从头恢复。", () => {
                         try { foreach (var f in Directory.EnumerateFiles(spool, "*.part")) File.Delete(f); notice = "断点已清除"; }
@@ -216,6 +231,56 @@ internal sealed class Home : UITableViewController
         };
         PresentViewController(picker,true,null);
     }
+    void Folder(bool export)
+    {
+        if (export && !Directory.EnumerateFiles(output).Any(f=>Transfer.SafeName(Path.GetFileName(f)))) {
+            notice = "还没有可导出的原片。"; Refresh(); return;
+        }
+        Confirm(export ? "导出已恢复的原片？" : "导入迁移目录？",
+            export ? "请选择应用以外的位置。原片未加密，可能含位置数据。若选择云盘，文件提供商可能上传原片。请核对导出数量后再卸载。"
+                   : "请选择自己导出的 Shizhen 文件夹。只导入清单中的原片，同名不同内容自动编号。", () => {
+                folderChoice = new FolderChoice(url => Migrate(url,export));
+                PresentViewController(new UIDocumentPickerViewController(new[] { UTTypes.Folder },false) {
+                    Delegate = folderChoice, AllowsMultipleSelection = false
+                },true,null);
+            });
+    }
+
+    void Migrate(NSUrl url, bool export)
+    {
+        if (job != null || pair != null || !url.IsFileUrl || url.Path is not string selected) return;
+        migrating = true;
+        Run(async token => {
+            bool grant = url.StartAccessingSecurityScopedResource();
+            try {
+                string documents = Path.GetDirectoryName(output)!;
+                if (export && (selected == documents || selected.StartsWith(documents+"/",StringComparison.Ordinal))) {
+                    notice = "请改选当前应用以外的目录，避免卸载时丢失导出文件。"; return;
+                }
+                IProgress<int> progress = new Progress<int>(n=>{
+                    if (job?.Token == token) { notice = $"已核对 {n} 张"; Refresh(); }
+                });
+                if (export) {
+                    var result = await Task.Run(()=>PhotoMigration.Export(output,selected,progress.Report,token),token);
+                    notice = $"已导出 {result.Count} 张至 {Path.GetFileName(result.Folder)}。导入验证前请保留旧版。";
+                } else {
+                    var result = await Task.Run(()=>PhotoMigration.Import(selected,output,spool,progress.Report,token),token);
+                    notice = $"已导入 {result.Added} 张，已有 {result.Skipped} 张。";
+                }
+            } finally { if (grant) url.StopAccessingSecurityScopedResource(); }
+        });
+    }
+
+    sealed class FolderChoice : UIDocumentPickerDelegate
+    {
+        readonly Action<NSUrl> selected;
+        internal FolderChoice(Action<NSUrl> selected) => this.selected = selected;
+        public override void DidPickDocument(UIDocumentPickerViewController picker, NSUrl[] urls)
+        {
+            if (urls.Length == 1) selected(urls[0]);
+        }
+    }
+
     void OnSelection(List<Source> files)
     {
         if (pair == null || downloading || job != null) return;
@@ -266,7 +331,7 @@ internal sealed class Home : UITableViewController
         if (errors == 0 && !downloading) {
             await link!.Call("DONE", token);
             Reset();
-        } else if (downloading && errors == 0) notice += "\n在「文件 → 我的 iPhone → 拾帧 → 拾帧恢复」查看。";
+        } else if (downloading && errors == 0) notice += $"\n在「文件 → 我的 iPhone → {Product} → 拾帧恢复」查看。";
     }
 
     void End() => Run(async token => {
@@ -289,16 +354,18 @@ internal sealed class Home : UITableViewController
         if (job != null) return;
         job = new CancellationTokenSource();
         UIApplication.SharedApplication.IdleTimerDisabled = true;
-        notice = "正在连接电脑…"; Refresh();
+        notice = migrating ? "正在准备迁移…" : "正在连接电脑…"; Refresh();
         try { await action(job.Token); }
         catch (Exception e) {
-            notice = job.IsCancellationRequested ? "已暂停。再次开始可继续传输。" :
+            notice = migrating ? (job.IsCancellationRequested ? "迁移已停止，已完成的文件已保留。" :
+                "迁移未完成，请检查清单、原片、权限和空间，保留旧版后重试。") :
+                job.IsCancellationRequested ? "已暂停。再次开始可继续传输。" :
                 e is InvalidDataException ? "完整性校验失败，已停止传输。请检查文件后重试。" :
                 "连接或读写失败，请核对局域网权限、电脑授权和剩余空间，再重试。";
             link?.Dispose(); link = null;
             if (Count == 0) Reset();
         } finally {
-            job.Dispose(); job = null;
+            job.Dispose(); job = null; migrating = false;
             UIApplication.SharedApplication.IdleTimerDisabled = false;
             Refresh();
         }

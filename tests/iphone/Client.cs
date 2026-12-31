@@ -65,3 +65,30 @@ using (var retry = new Link()) {
     await retry.Call("CLOSE",cancel);
 }
 Console.WriteLine("PASS | batch original recovery, resume at 512 KiB, corrupt prefix restart, byte equality and collision handling");
+
+// Exercise the actual migration code between two independent app containers.
+Directory.CreateDirectory("portable");
+Directory.CreateDirectory("store-documents");
+Directory.CreateDirectory("store-parts");
+File.WriteAllText("saved/incomplete.part", new string('a',64));
+File.WriteAllText("saved/token.txt", new string('b',64));
+File.WriteAllBytes("store-documents/原片.heic",jpg[..64]);
+var export = await PhotoMigration.Export("saved","portable",_=>{},cancel);
+Check(export.Count==3 && Directory.GetFiles(export.Folder).Length==4);
+async Task<(int,int)> Import() =>
+    await PhotoMigration.Import(export.Folder,"store-documents","store-parts",_=>{},cancel);
+Check(await Import()==(3,0));
+Check(File.ReadAllBytes("store-documents/原片.heic").SequenceEqual(jpg[..64]));
+Check(File.ReadAllBytes("store-documents/原片 (2).heic").SequenceEqual(heic));
+Check(File.ReadAllBytes("store-documents/相机.cr2").SequenceEqual(raw));
+Check(await Import()==(0,3));
+string manifest=Path.Combine(export.Folder,"Shizhen-v1.tsv");
+var lines=File.ReadAllLines(manifest);
+File.WriteAllText(manifest,new string('0',64)+"\t../escape.jpg\n");
+try { await Import(); throw new Exception("accepted traversal"); } catch (InvalidDataException) { }
+File.WriteAllLines(manifest,lines);
+File.WriteAllBytes(Path.Combine(export.Folder,"相机.cr2"),jpg[..32]);
+try { await Import(); throw new Exception("accepted corrupt source"); } catch (InvalidDataException) { }
+Check(!File.Exists("escape.jpg") && Directory.GetFiles("store-documents").Length==4 &&
+      Directory.GetFiles("store-parts").Length==0 && File.ReadAllBytes("saved/相机.cr2").SequenceEqual(raw));
+Console.WriteLine("PASS | Beta to Store export, hash verification, dedup, collision, traversal, corruption, private files excluded");

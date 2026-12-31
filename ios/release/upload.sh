@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+[[ "$GITHUB_REF" == refs/heads/ios/iphone-preview ]] || exit 1
 : "${ASC_KEY_B64:?Missing ASC_KEY_B64}" "${ASC_KEY_ID:?Missing ASC_KEY_ID}" "${ASC_ISSUER_ID:?Missing ASC_ISSUER_ID}"
 [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ && "$ASC_ISSUER_ID" =~ ^[a-fA-F0-9-]{36}$ ]]
-ipa="$RUNNER_TEMP/Shizhen.ipa"
+ipa="$RUNNER_TEMP/Shizhen-Beta.ipa"
 [[ -s "$ipa" ]]
+shasum -a 256 -c "$RUNNER_TEMP/beta.sha256"
 dir=$(mktemp -d "$RUNNER_TEMP/upload.XXXXXX")
 trap 'rm -rf "$dir"; rm -f "$ipa"' EXIT
 cd "$dir"

@@ -33,21 +33,13 @@ jobs:
           dotnet --version
           plutil -lint Info.plist PrivacyInfo.xcprivacy
           dotnet workload install ios --version 10.0.202
-      - name: Compile and bundle iPhone simulator app
-        run: |
-          case "$(uname -m)" in
-            arm64) rid=iossimulator-arm64 ;;
-            x86_64) rid=iossimulator-x64 ;;
-            *) exit 1 ;;
-          esac
-          dotnet build Shizhen.csproj -f net10.0-ios -r "$rid" -c Debug
-          app="bin/Debug/net10.0-ios/$rid/Shizhen.app"
-          test -x "$app/Shizhen"
-          plutil -lint "$app/Info.plist"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Shizhen-Simulator.zip"
+      - name: Build and compare both channels
+        run: bash release/simulator.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Shizhen-iOS-Simulator
-          path: ${{ runner.temp }}/Shizhen-Simulator.zip
+          name: Shizhen-Beta-Simulator
+          path: |
+            ${{ runner.temp }}/Shizhen-Simulator.zip
+            ${{ runner.temp }}/app.shizhen.lan.*.png
           if-no-files-found: error
           retention-days: 7

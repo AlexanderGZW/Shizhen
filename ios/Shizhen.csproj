@@ -3,14 +3,32 @@
     <TargetFramework>net10.0-ios</TargetFramework>
     <OutputType>Exe</OutputType>
     <SupportedOSPlatformVersion>16.0</SupportedOSPlatformVersion>
+    <ApplicationDisplayVersion>0.9.4</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ShizhenChannel)' == 'Beta'">
+    <ApplicationId>app.shizhen.lan.beta</ApplicationId>
+    <ApplicationTitle>拾帧 Beta</ApplicationTitle>
+    <AppIcon>BetaIcon</AppIcon>
+    <DefineConstants>$(DefineConstants);SHIZHEN_BETA</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ShizhenChannel)' == 'Store'">
     <ApplicationId>app.shizhen.lan.ios</ApplicationId>
     <ApplicationTitle>拾帧</ApplicationTitle>
-    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
-    <ApplicationVersion>1</ApplicationVersion>
     <AppIcon>AppIcon</AppIcon>
-    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);SHIZHEN_STORE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <BundleResource Include="PrivacyInfo.xcprivacy" />
+    <ImageAsset Remove="Assets.xcassets/AppIcon.appiconset/**" Condition="'$(ShizhenChannel)' == 'Beta'" />
+    <ImageAsset Remove="Assets.xcassets/BetaIcon.appiconset/**" Condition="'$(ShizhenChannel)' == 'Store'" />
   </ItemGroup>
+  <Target Name="VerifyChannel" BeforeTargets="PrepareForBuild;_DetectSigningIdentity;Publish">
+    <Error Condition="'$(ShizhenChannel)' != 'Beta' and '$(ShizhenChannel)' != 'Store'" Text="Unknown ShizhenChannel" />
+    <Error Condition="'$(ShizhenChannel)' == 'Beta' and ('$(ApplicationId)' != 'app.shizhen.lan.beta' or '$(AppIcon)' != 'BetaIcon' or '$(ApplicationTitle)' != '拾帧 Beta')" Text="Beta identity mismatch" />
+    <Error Condition="'$(ShizhenChannel)' == 'Store' and ('$(ApplicationId)' != 'app.shizhen.lan.ios' or '$(AppIcon)' != 'AppIcon' or '$(ApplicationTitle)' != '拾帧')" Text="Store identity mismatch" />
+    <!-- No commercial team has been selected. A source change and independent signing review are required. -->
+    <Error Condition="'$(ShizhenChannel)' == 'Store' and '$(RuntimeIdentifier)' != 'iossimulator-arm64' and '$(RuntimeIdentifier)' != 'iossimulator-x64'" Text="Store device signing is locked on the preview branch." />
+  </Target>
 </Project>

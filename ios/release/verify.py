@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import plistlib
 import re
+import os
 import sys
 from pathlib import Path
 
@@ -12,7 +13,12 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def profile(info, fingerprints, bundle):
+BETA = 'app.shizhen.lan.beta'
+
+
+def profile(info, fingerprints, bundle, team):
+    require(bundle == BETA, 'Commercial signing is locked')
+    require(re.fullmatch('[A-Z0-9]{10}', team) and info['TeamIdentifier'] == [team], 'Unexpected team')
     uid = info['UUID']
     require(re.fullmatch(r'[0-9a-fA-F-]{36}', uid), 'Invalid profile UUID')
     require(info['ExpirationDate'] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
@@ -34,19 +40,30 @@ def profile(info, fingerprints, bundle):
 
 
 def app_info(info, bundle, build):
+    require(bundle == BETA and info['CFBundleDisplayName'] == '拾帧 Beta', 'Wrong release channel')
+    require(info['CFBundleShortVersionString'] == '0.9.4', 'Wrong app version')
     require(info['CFBundleIdentifier'] == bundle and info['CFBundleVersion'] == build, 'Wrong IPA version or ID')
     require(info['CFBundleSupportedPlatforms'] == ['iPhoneOS'], 'Expected a physical device IPA')
-    require(info['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleIconName'] == 'AppIcon', 'Missing app icon')
+    require(info['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleIconName'] == 'BetaIcon', 'Missing app icon')
 
 
 if __name__ == '__main__':
     folder = Path(sys.argv[1])
     uid, name = profile(plistlib.loads((folder/'profile.plist').read_bytes()),
-                        (folder/'identities').read_text(), sys.argv[2])
+                        (folder/'identities').read_text(), sys.argv[2], os.environ['BETA_TEAM_ID'])
     if len(sys.argv) == 3:
         (folder/'uuid').write_text(uid)
         (folder/'name').write_text(name)
     else:
+        signed = plistlib.loads((folder/'signed.plist').read_bytes())
+        permitted = plistlib.loads((folder/'profile.plist').read_bytes())['Entitlements']
+        require(signed.get('application-identifier') == permitted['application-identifier'] and
+                signed.get('com.apple.developer.team-identifier') == os.environ['BETA_TEAM_ID'] and
+                not signed.get('get-task-allow'), 'Signed application is not the expected Beta')
+        require(not signed.get('com.apple.security.application-groups') and
+                not signed.get('com.apple.developer.icloud-container-identifiers') and
+                all(k == signed['application-identifier'] for k in signed.get('keychain-access-groups', [])),
+                'Sharing app containers or keychain groups is disabled')
         app = Path(sys.argv[3])
         app_info(plistlib.loads((app/'Info.plist').read_bytes()), sys.argv[2], sys.argv[4])
         require((app/'PrivacyInfo.xcprivacy').is_file() and (app/'Assets.car').is_file(), 'Missing resources')

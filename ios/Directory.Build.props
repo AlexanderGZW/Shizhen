@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <ShizhenChannel Condition="'$(ShizhenChannel)' == ''">Beta</ShizhenChannel>
+    <BaseOutputPath>bin/$(ShizhenChannel)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/$(ShizhenChannel)/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

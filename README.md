@@ -1,6 +1,6 @@
 # 拾帧 v0.9.3 · 手机原片恢复中心
 
-> [iPhone 原片互传预览版](ios/README.md) · 支持对接 Windows v0.9.3，包含局域网上传、批量恢复与完整性校验。
+> **iOS v0.9.4** 已独立区分 Beta 和商用版。临时团队只用 `app.shizhen.lan.beta`。参见 [iOS 版本说明](ios/README.md) 和 [本轮 TestFlight 操作指南](ios/TestFlight.md)。Windows 和 Android 保持 v0.9.3。
 
 Windows 和 Android 局域网内测版。可把电脑相册或家庭备份中的原始文件批量存回手机。可以先在旅行相册里选片，再到电脑上授权。全程保留电脑原片。
 

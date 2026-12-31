@@ -7,7 +7,13 @@ using System.Security.Cryptography;
 namespace Shizhen {
   class PhoneHost {
     static void Main(string[] args) {
-      Console.InputEncoding=new System.Text.UTF8Encoding(false);
+      var encoding=Console.InputEncoding;
+      try {
+        Console.InputEncoding=new System.Text.UTF8Encoding(false);
+        Run(args);
+      } finally { Console.InputEncoding=encoding; }
+    }
+    static void Run(string[] args) {
       var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"Shizhen-"+Guid.NewGuid().ToString("N"))).FullName;
       var lan=new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")};
       var start=new ProcessStartInfo("dotnet","\""+args[0]+"\""){

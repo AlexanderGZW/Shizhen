@@ -16,7 +16,11 @@ namespace Shizhen {
       return catalog.Request(m);
     }
     static int Main(string[] args){
-      try{Run(args);return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}
+      // Do not prefix Java's first ASCII pairing line with a console UTF-8 BOM.
+      var encoding=Console.InputEncoding;
+      try{Console.InputEncoding=new System.Text.UTF8Encoding(false);Run(args);return 0;}
+      catch(Exception e){Console.Error.WriteLine(e);return 1;}
+      finally{Console.InputEncoding=encoding;}
     }
     static void Run(string[] args){
       var root=Path.Combine(Path.GetTempPath(),"ShizhenSync-"+Guid.NewGuid().ToString("N"));

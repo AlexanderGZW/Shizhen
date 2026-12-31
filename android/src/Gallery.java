@@ -187,6 +187,7 @@ final class Gallery {
         ui.root.addView(ui.text("返回即可停止。已保存的缩略图会保留。",15,ui.DIM));
         ui.root.addView(ui.button("停止并返回相册",ui.SURFACE,this::library));
         run(e,()->{
+            pages.evictAll();
             long added=0;
             for(int i=0;i<a.count;i++){
                 check(e);
@@ -317,6 +318,7 @@ final class Gallery {
         final boolean cached=cachedOnly;
         ui.title("照片",this::library);ui.state("正在加载时间轴…");
         run(e,()->{
+            pages.evictAll();
             Journey.ensure(db,key);
             ArrayList<Day> groups=db.days(key,view,cached);
             for(Album a:db.albums())if(key.equals(a.key)){
@@ -462,12 +464,24 @@ final class Gallery {
         });
         ui.root.addView(list,ui.layout(-1,0,1));list.setSelectionFromTop(Math.min(first,lines-1),top);
     }
-    void resize(int target,int row,int y){
+    int rowHeight(int width,int count){
+        return count==1?Math.min(ui.dp(252),width*2/3):width/count;
+    }
+    void resize(int target,int row,int y){resize(target,row,y,0,-1f);}
+    void resize(int target,int row,int y,int col,float focusY){
         boolean story=mode==1||mode==2;
         target=story?Math.max(1,Math.min(2,target)):Math.max(2,Math.min(4,target));
         if(columns==target||row<0||row>=lines)return;
         Day d=day(row,false);
         int offset=(row-d.line-1)*columns;
+        if(offset>=0&&focusY>=0){
+            // Keep the tile under the fingers in the focal row, including
+            // the partially filled last row of a day and the cover layout.
+            offset=Math.min(d.size-1,offset+col);
+            int width=list.getWidth();
+            float fraction=(focusY-y)/Math.max(1,rowHeight(width,columns));
+            y=Math.round(focusY-fraction*rowHeight(width,target));
+        }
         if(story)storyColumns=target;else gridColumns=target;
         preferences.edit().putInt(story?"story":"grid",target).apply();
         first=top=0;
@@ -481,16 +495,19 @@ final class Gallery {
         final int version;
         final ScaleGestureDetector pinch;
         boolean multi;
-        int anchor,offset;
-        float ratio;
+        int anchor,offset,column;
+        float ratio,focusY;
         ZoomGrid(int e){
             super(ui);version=e;
             pinch=new ScaleGestureDetector(ui,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
                 @Override public boolean onScaleBegin(ScaleGestureDetector d){
                     anchor=pointToPosition((int)d.getFocusX(),(int)d.getFocusY());
                     View child=getChildAt(anchor-getFirstVisiblePosition());
-                    offset=child==null?0:child.getTop();
-                    return anchor>=0;
+                    if(child==null||getWidth()<=0){anchor=-1;return false;}
+                    offset=child.getTop();
+                    column=Math.min(columns-1,Math.max(0,(int)(columns*d.getFocusX()/getWidth())));
+                    focusY=d.getFocusY();
+                    return true;
                 }
                 @Override public boolean onScale(ScaleGestureDetector d){
                     ratio*=d.getScaleFactor();
@@ -512,8 +529,8 @@ final class Gallery {
             pinch.onTouchEvent(event);
             if(!multi)return super.dispatchTouchEvent(event);
             if(action==MotionEvent.ACTION_UP&&epoch==version&&anchor>=0){
-                if(ratio>1.18f)resize(columns-1,anchor,offset);
-                else if(ratio<0.84f)resize(columns+1,anchor,offset);
+                if(ratio>1.18f)resize(columns-1,anchor,offset,column,focusY);
+                else if(ratio<0.84f)resize(columns+1,anchor,offset,column,focusY);
             }
             return true;
         }
@@ -567,7 +584,7 @@ final class Gallery {
                 }
             }
             int w=parent.getWidth()>0?parent.getWidth():ui.getResources().getDisplayMetrics().widthPixels-ui.dp(28);
-            row.setLayoutParams(new AbsListView.LayoutParams(-1,columns==1?Math.min(ui.dp(252),w*2/3):w/columns));
+            row.setLayoutParams(new AbsListView.LayoutParams(-1,rowHeight(w,columns)));
             for(int i=0;i<columns;i++){
                 int index=d.first+(p-d.line-1)*columns+i;
                 FrameLayout slot=(FrameLayout)row.getChildAt(i);
@@ -593,9 +610,11 @@ final class Gallery {
     }
     final LruCache<Integer,ArrayList<Photo>> pages=new LruCache<>(6);
     String pageAlbum;
-    int pageEpoch;
     Photo item(int e,String key,int pos){
-        if(pageEpoch!=e||!key.equals(pageAlbum)){pages.evictAll();pageAlbum=key;pageEpoch=e;}
+        // UI epochs cancel obsolete work. The underlying page survives
+        // ordinary swipes and density changes within the same data set.
+        check(e);
+        if(!key.equals(pageAlbum)){pages.evictAll();pageAlbum=key;}
         int start=pos/PAGE*PAGE;
         ArrayList<Photo> batch=pages.get(start);
         if(batch==null){batch=db.page(key,start,mode,cachedOnly);pages.put(start,batch);}
@@ -731,6 +750,7 @@ final class Gallery {
                     check(e);
                     if(delta.getBoolean("refresh")){post(e,this::sync);return;}
                     boolean changed=Journey.changes(db,a.key,delta.getJSONArray("items"));
+                    if(changed)pages.evictAll();
                     revision=delta.getLong("rev");
                     post(e,()->{
                         if(changed){
@@ -794,6 +814,7 @@ final class Gallery {
         // Persist the tap even if the user immediately backs out or loses Wi-Fi.
         worker.execute(()->{
             try{
+                pages.evictAll();
                 Journey.edit(db,a,photo,pin);
                 boolean offline=false;
                 Journey.Edit conflict=null;
@@ -817,12 +838,14 @@ final class Gallery {
         });
     }
     void zoom(FrameLayout box,ImageView image,int pos){
-        ScaleGestureDetector pinch=new ScaleGestureDetector(ui,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+        class Scale extends ScaleGestureDetector.SimpleOnScaleGestureListener {
+            float factor;
             public boolean onScale(ScaleGestureDetector d){
-                float s=Math.max(1,Math.min(5,image.getScaleX()*d.getScaleFactor()));
-                zoomAt(image,s,d.getFocusX(),d.getFocusY());return true;
+                factor=d.getScaleFactor();return true;
             }
-        });
+        }
+        Scale scale=new Scale();
+        ScaleGestureDetector pinch=new ScaleGestureDetector(ui,scale);
         GestureDetector gesture=new GestureDetector(ui,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent ev){return true;}
             public boolean onDoubleTap(MotionEvent ev){
@@ -839,14 +862,52 @@ final class Gallery {
             }
         });
         pinch.setQuickScaleEnabled(false);
-        box.setOnTouchListener((v,event)->{pinch.onTouchEvent(event);gesture.onTouchEvent(event);return true;});
+        box.setOnTouchListener(new View.OnTouchListener(){
+            boolean multi;
+            float lastX,lastY;
+            public boolean onTouch(View v,MotionEvent event){
+                int action=event.getActionMasked();
+                if(action==MotionEvent.ACTION_DOWN)multi=false;
+                if(action==MotionEvent.ACTION_POINTER_DOWN&&!multi){
+                    multi=true;
+                    MotionEvent stop=MotionEvent.obtain(event);
+                    stop.setAction(MotionEvent.ACTION_CANCEL);
+                    gesture.onTouchEvent(stop);
+                    stop.recycle();
+                }
+                scale.factor=1;
+                pinch.onTouchEvent(event);
+                // Lifting a finger after pinching back to 1x must not turn
+                // the remaining pointer's motion into a page swipe.
+                if(!multi){gesture.onTouchEvent(event);return true;}
+                // Parallel fingers may never trigger onScale. Track their
+                // center separately and re-anchor when pointers change.
+                float x=0,y=0;
+                int count=0;
+                for(int i=0;i<event.getPointerCount();i++){
+                    if(action==MotionEvent.ACTION_POINTER_UP&&event.getActionIndex()==i)continue;
+                    x+=event.getX(i);y+=event.getY(i);count++;
+                }
+                if(count<2)return true;
+                x/=count;y/=count;
+                if(action==MotionEvent.ACTION_MOVE){
+                    float s=Math.max(1,Math.min(5,image.getScaleX()*scale.factor));
+                    zoomAt(image,s,lastX,lastY,x-lastX,y-lastY);
+                }
+                lastX=x;lastY=y;
+                return true;
+            }
+        });
     }
     void zoomAt(ImageView image,float scale,float x,float y){
+        zoomAt(image,scale,x,y,0,0);
+    }
+    void zoomAt(ImageView image,float scale,float x,float y,float moveX,float moveY){
         float ratio=scale/image.getScaleX();
         float dx=(1-ratio)*(x-image.getWidth()/2f-image.getTranslationX());
         float dy=(1-ratio)*(y-image.getHeight()/2f-image.getTranslationY());
         image.setScaleX(scale);image.setScaleY(scale);
-        pan(image,dx,dy);
+        pan(image,dx+moveX,dy+moveY);
     }
     void pan(ImageView image,float x,float y){
         // FIT_CENTER adds letterboxing. Never pan farther than the actual bitmap.

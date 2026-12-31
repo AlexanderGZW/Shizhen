@@ -288,6 +288,25 @@ header {
   padding: 30px var(--pad) 25px;
   gap: 18px;
 }
+#findBar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: -5px var(--pad) 16px;
+  color: var(--mint);
+  font-size: 13px;
+}
+#findPhoto {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  padding: 11px 14px;
+  color: var(--fg);
+  user-select: text;
+}
+#findPhoto:focus { outline: 1px solid var(--mint); }
 .heading,
 .line {
   min-width: 0;

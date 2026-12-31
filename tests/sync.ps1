@@ -14,8 +14,10 @@ try{
  # Permit loopback only in the test copy, so the test never opens a LAN port.
  $java=[IO.File]::ReadAllText("$PWD\android\src\Link.java").Replace('!ip.isSiteLocalAddress()','!ip.isLoopbackAddress()')
  [IO.File]::WriteAllText("$dir\Link.java",$java)
- & "$Jdk\bin\javac.exe" -encoding UTF-8 -d $dir "$dir\Link.java" tests\LinkTest.java
+ & "$Jdk\bin\javac.exe" -encoding UTF-8 -d $dir "$dir\Link.java" tests\LinkTest.java android\src\RestoreSearch.java tests\RestoreSearchTest.java
  if($LASTEXITCODE -ne 0){throw 'Java test compile failed'}
+ & "$Jdk\bin\java.exe" -cp $dir app.shizhen.lan.RestoreSearchTest
+ if($LASTEXITCODE -ne 0){throw 'Filter tests failed'}
  & "$dir\SyncTest.exe" "$Jdk\bin\java.exe" $dir
  if($LASTEXITCODE -ne 0){throw 'Transport tests failed'}
 }finally{Pop-Location}

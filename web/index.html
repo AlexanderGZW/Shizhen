@@ -15,6 +15,11 @@
       <aside id="side"></aside>
       <main>
         <header id="header"></header>
+        <section id="findBar" hidden>
+          <input id="findPhoto" type="search" autocomplete="off" maxlength="96" aria-label="查找照片" placeholder="文件名、日期或格式，可组合输入，如 2025-05 RAW" />
+          <span id="findCount" role="status"></span>
+          <button data-a="endFind" class="btn">清除并关闭</button>
+        </section>
         <section id="toolbar"></section>
         <section id="content"></section>
       </main>

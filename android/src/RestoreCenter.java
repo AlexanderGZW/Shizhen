@@ -23,6 +23,8 @@ final class RestoreCenter {
     final Review ui;
     final Link link;
     final ArrayList<Item> items=new ArrayList<>();
+    final ArrayList<Item> visible=new ArrayList<>();
+    String query="";
     final LruCache<Integer,Bitmap> previews=new LruCache<>(16);
     volatile boolean closed,paused,busy;
     boolean backup;
@@ -92,6 +94,7 @@ final class RestoreCenter {
             try(RestoreFiles files=new RestoreFiles(ui)){
                 JSONObject hi=connect();backup=hi.getBoolean("backup");int count=hi.getInt("count");
                 Set<String> pending=files.keys(PENDING),wanted=files.keys("SELECT ref FROM wanted");
+                Map<String,Long> checkpoints=files.checkpoints();
                 for(int offset=0;offset<count;){
                     check();
                     JSONObject r=new JSONObject(link.call("LIST "+offset));
@@ -99,7 +102,7 @@ final class RestoreCenter {
                     if(r.getInt("offset")!=offset||page.length()==0||page.length()>128||offset+page.length()>count)throw new IOException();
                     for(int j=0;j<page.length();j++){
                         Item it=new Item(page.getJSONObject(j),offset++);
-                        it.saved=files.part(it.hash).length();
+                        it.saved=checkpoints.getOrDefault(it.hash,0L);
                         it.requested=wanted.contains(it.ref);
                         if(pending.contains(it.hash))it.result="待恢复";
                         it.selected=it.valid()&&(it.requested||!it.result.isEmpty()||it.saved>0);
@@ -113,8 +116,18 @@ final class RestoreCenter {
     }
     void update(){
         selected=0;total=0;
-        for(Item it:items)if(it.selected){selected++;total+=it.size;}
-        summary.setText("已选 "+selected+" / "+items.size()+" 张    ·    "+size(total));
+        for(Item it:visible)if(it.selected){selected++;total+=it.size;}
+        showCount();
+    }
+    void showCount(){
+        summary.setText(visible.isEmpty()?"没有匹配的照片，请修改搜索条件":
+            "本次恢复 "+selected+" / "+visible.size()+" 张   ·   "+size(total));
+    }
+    void filter(ListView list,Rows rows){
+        RestoreSearch.Query search=new RestoreSearch.Query(query);
+        visible.clear();
+        for(Item it:items)if(search.matches(it.index))visible.add(it);
+        update();rows.notifyDataSetChanged();list.setSelection(0);
     }
     void choose(String note){
         awake(false);busy=false;paused=false;
@@ -122,14 +135,33 @@ final class RestoreCenter {
         ui.state(note.isEmpty()?(backup?"家庭备份记录":"电脑相册")+"   ·   仅限此次授权":note);
         LinearLayout tools=ui.box(0);ui.root.addView(tools);
         ListView list=new ListView(ui);Rows rows=new Rows();list.setAdapter(rows);list.setDividerHeight(ui.dp(1));
-        ui.add(tools,ui.button("全选",ui.SURFACE,()->{for(Item it:items)it.selected=it.valid();update();rows.notifyDataSetChanged();}));
-        ui.add(tools,ui.button("取消全选",ui.SURFACE,()->{for(Item it:items)it.selected=false;update();rows.notifyDataSetChanged();}));
+        EditText input=new EditText(ui);
+        input.setSingleLine();input.setTextColor(ui.INK);input.setHintTextColor(ui.DIM);input.setTextSize(14);
+        input.setBackground(ui.bg(ui.SURFACE,10));input.setPadding(ui.dp(12),0,ui.dp(6),0);
+        input.setHint(backup?"文件名、格式，如 IMG RAW":"文件名、日期或格式，如 2025-05 RAW");
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(96)});
+        input.setText(query);input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout bar=ui.box(0);
+        bar.addView(input,ui.layout(0,ui.dp(45),1));
+        TextView clear=ui.text(" 清除 ",14,ui.MINT);
+        clear.setOnClickListener(v->input.setText(""));bar.addView(clear);
+        ui.root.addView(bar,ui.root.getChildCount()-1);
+        input.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable s){
+                query=s.toString();filter(list,rows);
+            }
+        });
+        ui.add(tools,ui.button("全选结果",ui.SURFACE,()->{for(Item it:visible)it.selected=it.valid();update();rows.notifyDataSetChanged();}));
+        ui.add(tools,ui.button("取消全选",ui.SURFACE,()->{for(Item it:visible)it.selected=false;update();rows.notifyDataSetChanged();}));
         ui.add(tools,ui.button("待恢复",ui.SURFACE,()->{
-            for(Item it:items)it.selected=it.valid()&&(it.saved>0||it.requested||it.result.startsWith("失败")||it.result.startsWith("待"));
+            for(Item it:visible)it.selected=it.valid()&&(it.saved>0||it.requested||it.result.startsWith("失败")||it.result.startsWith("待"));
             update();rows.notifyDataSetChanged();
         }));
         ui.root.addView(list,ui.layout(-1,0,1));
-        summary=ui.text("",15,ui.MINT);ui.root.addView(summary);update();
+        summary=ui.text("",15,ui.MINT);ui.root.addView(summary);filter(list,rows);
         ui.root.addView(ui.button(tree==null?"选择保存位置":"恢复所选原片",ui.MINT,()->{
             if(selected==0){ui.toast("请先勾选原片");return;}
             if(tree==null)pick();else confirm(tree);
@@ -140,9 +172,9 @@ final class RestoreCenter {
         Preview(Context c){super(c);}
     }
     class Rows extends BaseAdapter {
-        public int getCount(){return items.size();}
-        public Item getItem(int pos){return items.get(pos);}
-        public long getItemId(int pos){return pos;}
+        public int getCount(){return visible.size();}
+        public Item getItem(int pos){return visible.get(pos);}
+        public long getItemId(int pos){return getItem(pos).slot;}
         public View getView(int pos,View recycled,ViewGroup parent){
             Item it=getItem(pos);
             LinearLayout row=(LinearLayout)recycled;
@@ -156,14 +188,15 @@ final class RestoreCenter {
             }
             Preview image=(Preview)row.getChildAt(0);
             image.setVisibility(backup?View.GONE:View.VISIBLE);
-            image.slot=pos;image.setImageBitmap(previews.get(pos));
-            if(!backup&&previews.get(pos)==null){
+            final int slot=it.slot;
+            image.slot=slot;image.setImageBitmap(previews.get(slot));
+            if(!backup&&previews.get(slot)==null){
                 lane.execute(()->{
-                    if(closed||busy||image.slot!=pos||previews.get(pos)!=null)return;
+                    if(closed||busy||image.slot!=slot||previews.get(slot)!=null)return;
                     try{
-                        String encoded=new JSONObject(link.call("TILE "+pos)).getString("tile");
+                        String encoded=new JSONObject(link.call("TILE "+slot)).getString("tile");
                         Bitmap b=GalleryImages.decode(Base64.getDecoder().decode(encoded));
-                        if(b!=null){previews.put(pos,b);post(()->{if(image.slot==pos)image.setImageBitmap(b);});}
+                        if(b!=null){previews.put(slot,b);post(()->{if(image.slot==slot)image.setImageBitmap(b);});}
                     }catch(Exception ignored){}
                 });
             }
@@ -175,7 +208,8 @@ final class RestoreCenter {
             tick.setText(!it.valid()?"—":it.selected?"✓":"○");
             row.setOnClickListener(v->{
                 if(!it.valid())return;
-                it.selected=!it.selected;tick.setText(it.selected?"✓":"○");update();
+                it.selected=!it.selected;tick.setText(it.selected?"✓":"○");
+                selected+=it.selected?1:-1;total+=it.selected?it.size:-it.size;showCount();
             });
             return row;
         }
@@ -191,13 +225,13 @@ final class RestoreCenter {
         tree=target;
         String dest=DocumentsContract.getTreeDocumentId(tree)+(reserved(ui,tree)?"":"/"+DIR);
         new AlertDialog.Builder(ui).setTitle("恢复 "+selected+" 张原片？")
-            .setMessage("总计 "+size(total)+"\n目标  "+dest+"\n\n仅添加副本，重复内容跳过，同名不同内容自动编号。原片可能保留 GPS 等拍摄信息。恢复目录独立于自动备份。请留出额外一张原片的临时空间。")
+            .setMessage((query.trim().isEmpty()?"":"仅恢复当前搜索结果中的勾选项\n")+"总计 "+size(total)+"\n目标  "+dest+"\n\n仅添加副本，重复内容跳过，同名不同内容自动编号。原片可能保留 GPS 等拍摄信息。恢复目录独立于自动备份。请留出额外一张原片的临时空间。")
             .setPositiveButton("开始恢复",(d,w)->start()).setNeutralButton("换目录",(d,w)->pick()).setNegativeButton("取消",null).show();
     }
     void start(){
         if(busy||closed||tree==null)return;
         ArrayList<Item> batch=new ArrayList<>();
-        for(Item it:items)if(it.selected)batch.add(it);
+        for(Item it:visible)if(it.selected)batch.add(it);
         if(batch.isEmpty())return;
         busy=true;paused=false;awake(true);
         ui.title("正在恢复原片",this::pause);ui.state("准备写入位置…");

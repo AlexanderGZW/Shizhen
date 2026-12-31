@@ -61,6 +61,10 @@ public class LinkTest{
         try{r.call(cmd);throw new AssertionError("invalid restore command");}catch(IOException expected){}
         r.connect();
       }
+      for(int offset:new int[]{1,65535,65537,data.length-1,data.length}){
+        byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(Arrays.copyOf(data,offset));
+        verify(r.call("FETCH 0 "+offset+" "+hash).contains("\"prefix\":\""+Base64.getEncoder().encodeToString(digest)+"\""));
+      }
       verify(r.call("FETCH 0 0 "+hash).contains("ready"));
       byte[] head=Arrays.copyOf(data,524288),tail=Arrays.copyOfRange(data,524288,data.length);
       String first=r.call("READ 0");

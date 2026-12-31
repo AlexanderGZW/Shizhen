@@ -108,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.3  ·  本地智能选片";
+      Text="拾帧 0.9.5  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -307,7 +307,8 @@ namespace Shizhen {
                     root=Path.Combine(homeStore.record.parent,"拾帧手机原片");
                   }
                   var requested=root==null?data["ids"].Split(','):null;
-                  var files=await Task.Run(()=>catalog.RecoveryList(requested,root));
+                  var days=root==null&&data.ContainsKey("days")?data["days"].Split(','):null;
+                  var files=await Task.Run(()=>catalog.RecoveryList(requested,root,days));
                   reply=BeginSharing(data,files);break;
                 }
                 case "journey":case "gallery":case "receive":case "share":reply=BeginSharing(data);break;

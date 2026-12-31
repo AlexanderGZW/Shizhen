@@ -9,6 +9,9 @@
 .gradle/
 local.properties
 node_modules/
+__pycache__/
+**/obj/
+/tools/*/bin/
 
 # Local signing material and pairing state
 *.keystore

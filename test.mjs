@@ -1,5 +1,14 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { photoFilter } from './web/engine.js';
+const testPhoto = {name:'雪山_42.NEF', time:1, day:20250503};
+for (const q of ['雪山 raw', '2025-05 .nef', '20250503 42','2025/05/03'])
+  assert.ok(photoFilter(q)(testPhoto));
+for (const q of ['.raw','2025-05-04','jpg','雪山 heic'])
+  assert.ok(!photoFilter(q)(testPhoto));
+assert.ok(!photoFilter('raw')({name:'raw.JPG'}));
+assert.ok(photoFilter('2025-05 heic')({name:'IMG_20250506.HEIC'}));
+console.log('PASS | photo name, date and format filters');
 import { organize, feature, status, nameTime } from './web/engine.js';
 
 const rows = JSON.parse(readFileSync(new URL('./web/sample.json', import.meta.url)));

@@ -1,6 +1,6 @@
 import qrcode from './lib/qrcode.js';
 import glyphs from './icons.js';
-import { analyse, source, organize, status, feature, ready, models } from './engine.js';
+import { photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
 import { db, loadAlbum, encode, migrate } from './library.js';
 
 const $ = (id) => document.getElementById(id),
@@ -125,6 +125,7 @@ async function switchAlbum(key) {
   } finally {
     loading = false;
   }
+  resetFind();
   album = key;
   paging = 0;
   localStorage.album = key;
@@ -135,7 +136,28 @@ async function switchAlbum(key) {
   refresh();
   content.scrollTop = 0;
 }
+const byName = new Intl.Collator('zh-CN', { numeric: true });
+const findInput = $('findPhoto');
+function canFind() {
+  return page !== 'burst' && page !== 'picks' && (page !== 'scenes' || group);
+}
+function resetFind() {
+  findInput.value = '';
+  $('findBar').hidden = true;
+}
+function beginFind() {
+  $('findBar').hidden = false;
+  findInput.focus();
+  findInput.select();
+}
+function applyFind() {
+  paging = 0;
+  render();
+  content.scrollTop = 0;
+}
+findInput.addEventListener('input', applyFind);
 function changePage(id, g = 0) {
+  resetFind();
   paging = 0;
   page = id;
   group = g;
@@ -190,7 +212,7 @@ function header() {
     `<div class="heading"><div class="line">${group ? sq('scenes', 'ArrowLeft', '返回全部场景') : ''}<h1 title="${esc(title)}">${esc(title)}</h1>
   ${album === 'demo' ? '<button class="example" data-a="about">示例相册</button>' : ''}</div>
   <div class="meta">${page !== 'all' ? esc(titleOf(album)) + '<i></i>' : ''}${span(rows)}<i></i>${rows.length} 张照片<i></i>${scenes.length} 个场景</div></div>
-  <div class="tools">${sq('undo', 'Undo2', '撤销上次标记 (Ctrl+Z)').replace('<button', '<button ' + (history.length ? '' : 'disabled'))}
+  <div class="tools">${canFind() ? sq('find', 'Search', '查找照片 (Ctrl+F)') : ''}${sq('undo', 'Undo2', '撤销上次标记 (Ctrl+Z)').replace('<button', '<button ' + (history.length ? '' : 'disabled'))}
   ${btn('mobile', session?.inbox ? '手机接收中' : session ? (session.online ? '手机已连接' : '共享中') : '手机互联', 'Link2', session ? 'btn prime' : 'btn')}${btn('export', '导出', 'Download')}${sq('more', 'MoreHorizontal', '相册操作')}</div>`;
 }
 function render() {
@@ -198,6 +220,7 @@ function render() {
   side();
   header();
   let base = listFor(page);
+  if (canFind() && findInput.value.trim()) base = base.filter(photoFilter(findInput.value));
   let groups = (page === 'scenes' && !group) || page === 'burst' || page === 'picks';
   const tabs = ['all', 'keep', 'review', 'reject']
     .map((key) => {
@@ -230,8 +253,9 @@ function render() {
   <label class="slider" title="调整缩略图大小">${icon('LayoutGrid', 15)}<input type="range" min="2" max="7" value="${9 - columns}" id="size" aria-label="缩略图大小">${icon('Grid2X2', 20)}</label></div>`;
   subset = base.filter((p) => groups || tab === 'all' || status(p) === tab);
   if (!groups) {
+    $('findCount').textContent = '当前筛选 ' + subset.length + ' 张';
     if (sort === 'reverse') subset.reverse();
-    if (sort === 'name') subset.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+    if (sort === 'name') subset.sort((a, b) => byName.compare(a.name, b.name));
     if (sort === 'quality') subset.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
   }
   content.style.setProperty('--cols', columns);
@@ -479,7 +503,7 @@ function drawViewer() {
       ${dual ? pair.map(pane).join('') : `<div class="inspect">${details(p)}</div>${pane(p)}`}
     </div>
     <div class="markbar"><span id="selection"></span><div id="markrow"></div>
-    <div class="tools">${sq('undo', 'Undo2', '撤销上次标记 (Ctrl+Z)')}${btn('restore', '恢复初筛', 'RotateCcw', 'link')}</div></div>
+    <div class="tools">${canFind() ? sq('find', 'Search', '查找照片 (Ctrl+F)') : ''}${sq('undo', 'Undo2', '撤销上次标记 (Ctrl+Z)')}${btn('restore', '恢复初筛', 'RotateCcw', 'link')}</div></div>
     <div id="film"></div>`;
   viewer.querySelectorAll('.full').forEach((img) => {
     const q = lookup(img.closest('.pane').dataset.pane);
@@ -957,7 +981,7 @@ function homePanel() {
   const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.3 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.5 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
       home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
@@ -1036,7 +1060,7 @@ function restorePanel() {
   const options = Object.entries(scopes).map(([key, title]) =>
     '<option value="' + key + '">' + title + ' · ' + chosen(key).filter(p => !p.fail).length + ' 张</option>').join('');
   modal('授权手机恢复原片',
-    '<p>仅对本次配对的手机开放以下范围。允许获取文件名、内容摘要和完整原片，原片可能含有 GPS 和拍摄信息。</p>' +
+    '<p>仅对本次配对的手机开放以下范围。允许获取文件名、相册日期、内容摘要和完整原片，原片可能含有 GPS 和拍摄信息。</p>' +
     '<label class="inputlabel">原片来源<select id="restoreScope">' + options +
     (home.paired ? '<option value="home">家庭备份 · 当前接收目录全部有摘要的记录</option>' : '') + '</select></label>' +
     '<p>相册仅开放完整分析且已有校验值的照片。家庭备份可以找回尚未完成分析的原片。每张上限 200 MiB，缺失或变更的文件无法恢复。</p>' +
@@ -1047,13 +1071,15 @@ function restorePanel() {
 async function grantRestore() {
   if (connecting || session) return;
   const source = $('restoreScope').value, ip = $('restoreScope').dataset.ip;
-  const ids = source === 'home' ? '' : chosen(source).filter(p => !p.fail).map(p => p.id).join(',');
+  const photos = source === 'home' ? [] : chosen(source).filter(p => !p.fail);
+  const ids = photos.map(p => p.id).join(',');
+  const days = photos.map(p => p.time && p.day ? p.day : 0).join(',');
   if (source !== 'home' && !ids) return notify('当前范围没有可恢复的照片');
   connecting = true;
   try {
     modal('正在核对授权范围', '<p>正在准备原片清单，关闭此窗口可取消授权。</p>', btn('close','取消授权'));
     const prompt = dialog.firstElementChild;
-    const {code,count} = await db('restorePhone',{source,ip,ids});
+    const {code,count} = await db('restorePhone',{source,ip,ids,days});
     if (!dialog.open || prompt !== dialog.firstElementChild) {
       await db('stopSharing',{});
       return;
@@ -1090,7 +1116,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.9.3，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.9.5，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1379,7 +1405,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.3</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.5</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1448,6 +1474,13 @@ document.addEventListener('click', async (e) => {
       break;
     case 'scenes':
       changePage('scenes');
+      break;
+    case 'find':
+      beginFind();
+      break;
+    case 'endFind':
+      resetFind();
+      applyFind();
       break;
     case 'backall':
       changePage('all');
@@ -1721,6 +1754,19 @@ document.addEventListener('change', (e) => {
 });
 window.addEventListener('keydown', (e) => {
   if (dialog.open || busy) return;
+  if (!focus && !loading && canFind() && e.ctrlKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    beginFind();
+    return;
+  }
+  if (e.target === findInput) {
+    if (e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault();
+      resetFind();
+      applyFind();
+    }
+    return;
+  }
   if (e.ctrlKey && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     undo();

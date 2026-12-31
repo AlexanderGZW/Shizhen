@@ -9,6 +9,7 @@ import android.provider.DocumentsContract.Document;
 import java.io.*;
 import java.security.*;
 import java.util.*;
+import java.util.regex.Pattern;
 import org.json.*;
 
 // Only this worker writes the private spool. The selected tree is a temporary
@@ -23,7 +24,11 @@ final class RestoreFiles implements AutoCloseable {
     final Context app;
     static final String DIR="拾帧恢复";
     static final String AUTH="com.android.externalstorage.documents";
+    static final Pattern HASH=Pattern.compile("[0-9a-f]{64}"),PART=Pattern.compile("[0-9a-f]{64}\\.part"),
+        REF=Pattern.compile("[\\w-]{43}"),UNSAFE=Pattern.compile("[\\x00-\\x1f/\\\\:]");
     static final class Item {
+        final RestoreSearch index;
+        final boolean valid;
         final int slot;
         final String name,hash,ref;
         final long size;
@@ -32,13 +37,12 @@ final class RestoreFiles implements AutoCloseable {
         String result="";
         Item(JSONObject row,int index)throws Exception{
             slot=index;name=row.getString("name");size=row.getLong("size");hash=row.getString("hash");ref=row.getString("reference");
-            if(!hash.matches("[0-9a-f]{64}")||(!ref.isEmpty()&&!ref.matches("[\\w-]{43}"))||
-               name.isEmpty()||name.length()>255||name.matches("(?s).*[\\x00-\\x1f/\\\\:].*"))throw new IOException("无效清单");
+            if(!HASH.matcher(hash).matches()||(!ref.isEmpty()&&!REF.matcher(ref).matches())||
+               name.isEmpty()||name.length()>255||UNSAFE.matcher(name).find())throw new IOException("无效清单");
+            this.index=new RestoreSearch(name,row.optInt("day",0));
+            valid=!name.startsWith(".")&&name.lastIndexOf('.')>0&&size>=16&&size<=SendPhotos.MAX&&SendPhotos.ext.contains(this.index.ext);
         }
-        boolean valid(){
-            int dot=name.lastIndexOf('.');
-            return !name.startsWith(".")&&dot>0&&size>=16&&size<=SendPhotos.MAX&&SendPhotos.ext.contains(name.substring(dot+1).toLowerCase(Locale.ROOT));
-        }
+        boolean valid(){return valid;}
     }
     static class Failure extends Exception {Failure(String why){super(why);}}
     static class Paused extends RuntimeException {}
@@ -51,7 +55,7 @@ final class RestoreFiles implements AutoCloseable {
     }
     public void close(){db.close();}
     File part(String hash){
-        if(!hash.matches("[0-9a-f]{64}"))throw new IllegalArgumentException();
+        if(!HASH.matcher(hash).matches())throw new IllegalArgumentException();
         return new File(spool,hash+".part");
     }
     void save(Item it,String state,String note){
@@ -74,9 +78,18 @@ final class RestoreFiles implements AutoCloseable {
         }finally{db.endTransaction();}
         part(it.hash).delete();
     }
+    Map<String,Long> checkpoints(){
+        Map<String,Long> saved=new HashMap<>();
+        File[] list=spool.listFiles();
+        if(list!=null)for(File f:list){
+            String name=f.getName();
+            if(PART.matcher(name).matches())saved.put(name.substring(0,64),f.length());
+        }
+        return saved;
+    }
     void discard(){
         File[] list=spool.listFiles();
-        if(list!=null)for(File f:list)if(f.getName().matches("[0-9a-f]{64}\\.part")&&!f.delete())throw new IllegalStateException();
+        if(list!=null)for(File f:list)if(PART.matcher(f.getName()).matches()&&!f.delete())throw new IllegalStateException();
         db.execSQL("DELETE FROM jobs WHERE state IN ('pending','paused','failed')");
         db.execSQL("DELETE FROM wanted");
     }
@@ -163,8 +176,8 @@ final class RestoreFiles implements AutoCloseable {
         final Uri folder;
         final String label;
         final Set<String> names=new HashSet<>();
-        final Map<Long,List<Uri>> existing=new HashMap<>();
-        final Map<Uri,String> hashes=new HashMap<>();
+        final Map<Long,Deque<Uri>> existing=new HashMap<>();
+        final Set<String> verified=new HashSet<>();
         final SharedPreferences temporary;
         Destination(Context context,Uri tree)throws Exception{
             if(!AUTH.equals(tree.getAuthority()))throw new Failure("请选择系统文件中的手机存储或 SD 卡目录");
@@ -197,7 +210,7 @@ final class RestoreFiles implements AutoCloseable {
                         continue;
                     }
                     names.add(name.toLowerCase(Locale.ROOT));
-                    if(!Document.MIME_TYPE_DIR.equals(c.getString(2)))existing.computeIfAbsent(c.getLong(3),k->new ArrayList<>()).add(doc);
+                    if(!Document.MIME_TYPE_DIR.equals(c.getString(2)))existing.computeIfAbsent(c.getLong(3),k->new ArrayDeque<>()).add(doc);
                 }
             }
         }
@@ -208,12 +221,14 @@ final class RestoreFiles implements AutoCloseable {
             return c;
         }
         boolean contains(Item item,Runnable check)throws IOException{
-            List<Uri> candidates=existing.get(item.size);
-            if(candidates==null)return false;
-            for(Uri doc:candidates){
+            String key=item.size+":"+item.hash;
+            if(verified.contains(key))return true;
+            Deque<Uri> candidates=existing.get(item.size);
+            while(candidates!=null&&!candidates.isEmpty()){
                 check.run();
-                String sha=hashes.get(doc);
-                if(sha==null){sha=hex(hash(resolver.openInputStream(doc),check));hashes.put(doc,sha);}
+                String sha=hex(hash(resolver.openInputStream(candidates.peek()),check));
+                candidates.remove();
+                verified.add(item.size+":"+sha);
                 if(sha.equals(item.hash))return true;
             }
             return false;
@@ -248,7 +263,7 @@ final class RestoreFiles implements AutoCloseable {
                 String filename=DocumentsContract.getDocumentId(result);
                 filename=filename.substring(filename.lastIndexOf('/')+1);
                 names.add(filename.toLowerCase(Locale.ROOT));
-                existing.computeIfAbsent(it.size,k->new ArrayList<>()).add(result);hashes.put(result,it.hash);
+                verified.add(it.size+":"+it.hash);
                 return filename;
             }finally{
                 if(doc!=null)try{

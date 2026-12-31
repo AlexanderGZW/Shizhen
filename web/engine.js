@@ -133,6 +133,23 @@ function spatial(img) {
 export function source(p, peek = false) {
   return p.sample != null ? './sample/' + p.sample + '.jpg' : './media/' + p.id + (peek ? '?head=1' : '');
 }
+const rawTypes = new Set('dng cr2 cr3 crw nef nrw arw sr2 srf raf rw2 orf pef srw 3fr fff iiq rwl mrw erf kdc dcr raw'.split(' '));
+const photoTypes = new Set([...rawTypes, ...'jpg jpeg jfif png webp bmp avif heic heif hif'.split(' ')]);
+export function photoFilter(query) {
+  const terms = query.trim().toLowerCase().split(/\s+/).map((term) => {
+    const type = term.replace(/^\./, '');
+    if (term === 'raw') return (_, ext) => rawTypes.has(ext);
+    if (photoTypes.has(type)) return (_, ext) => type === ext;
+    const digits = /^\d{4}([./-]\d{2}){1,2}$/.test(term) ? term.replace(/\D/g, '') : term;
+    return (name, _, day) => name.includes(term) || name.includes(digits) || (digits.length >= 4 && day.startsWith(digits));
+  });
+  return (photo) => {
+    const name = photo.name.toLowerCase(), ext = name.slice(name.lastIndexOf('.') + 1);
+    const day = photo.time && photo.day ? String(photo.day) : '';
+    return terms.every((term) => term(name, ext, day));
+  };
+}
+
 // A RAW file can carry a JPEG outside the standard EXIF thumbnail directory.
 // Only inspect bytes already read by the capped preview request.
 async function embeddedJpeg(file) {

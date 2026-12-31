@@ -71,6 +71,8 @@ namespace Shizhen {
       Exec("CREATE TABLE IF NOT EXISTS analysis(token TEXT PRIMARY KEY,meta TEXT NOT NULL,quality INTEGER NOT NULL)");
       Exec("CREATE TABLE IF NOT EXISTS thumbs(token TEXT PRIMARY KEY REFERENCES analysis ON DELETE CASCADE,image BLOB)");
       Exec("CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY REFERENCES sources,album TEXT,title TEXT,mark TEXT,token TEXT REFERENCES analysis)");
+      Exec("CREATE TABLE IF NOT EXISTS story(id TEXT PRIMARY KEY REFERENCES photos ON DELETE CASCADE,f INTEGER DEFAULT 0,fv INTEGER DEFAULT 0,p INTEGER DEFAULT 0,pv INTEGER DEFAULT 0)");
+      if(Get("storyLibrary")==null)Put("storyLibrary",Guid.NewGuid().ToString("N"));
       Exec("CREATE INDEX IF NOT EXISTS ix_album ON photos(album,id)");
       Exec("CREATE INDEX IF NOT EXISTS ix_token ON photos(token)");
       Exec("CREATE TABLE IF NOT EXISTS decisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT REFERENCES photos ON DELETE CASCADE,beforeMark TEXT,afterMark TEXT)");
@@ -167,6 +169,52 @@ namespace Shizhen {
         old!=null?old[0]:legacy?r.album:job.key,old!=null?old[1]:legacy?r.albumTitle:job.title,
         old!=null?old[2]:legacy?r.mark:"",token);
     }
+    internal string StoryLibrary(){lock(this)return Get("storyLibrary");}
+    internal long StoryRevision(){lock(this)return long.Parse(Get("storyClock")??"0");}
+    internal List<string[]> StoryChanges(long rev){
+      lock(this)return Query("SELECT id,f,fv,p,pv FROM story WHERE fv>? OR pv>?",rev,rev);
+    }
+    internal Dictionary<string,string[]> StoryState(){
+      lock(this)return Query("SELECT id,f,fv,p,pv FROM story").ToDictionary(x=>x[0]);
+    }
+    // Favorites and scene overrides have independent revisions. A stale client
+    // can safely repeat a committed write, but never overwrite a newer choice.
+    internal sealed class Change {
+      public bool ok;
+      public long rev;
+      public string field,id,value;
+      internal string selected;
+      public string[] members;
+    }
+    internal Change StoryEdit(string id,string field,string value,long expected,string[] group){
+      bool pin=field=="P";
+      if((!pin&&field!="F")||(value!="0"&&value!="1")||expected<0||!group.Contains(id))throw new IOException("无效选择");
+      if(!pin)group=new[]{id};
+      lock(this){
+        if(MarkOf(id)==null)throw new IOException("照片已移出相册");
+        long version=0;string selected="";
+        foreach(string member in group){
+          var row=Query(pin?"SELECT p,pv FROM story WHERE id=?":"SELECT f,fv FROM story WHERE id=?",member).FirstOrDefault();
+          if(row==null)continue;
+          version=Math.Max(version,long.Parse(row[1]));
+          if(row[0]=="1")selected=member;
+        }
+        var result=new Change{ok=false,field=field,id=id,value=value,rev=version,members=group,selected=selected};
+        if((value=="1"?id:"")==selected){result.ok=true;return result;}
+        if(expected!=version)return result;
+        Transaction(()=>{
+          long rev=long.Parse(Get("storyClock")??"0")+1;
+          Put("storyClock",rev.ToString());
+          Exec("INSERT OR IGNORE INTO story(id) VALUES(?)",id);
+          if(pin){
+            foreach(string member in group)Exec("UPDATE story SET p=0,pv=? WHERE id=? AND p=1",rev,member);
+            Exec("UPDATE story SET p=?,pv=? WHERE id=?",value,rev,id);
+          }else Exec("UPDATE story SET f=?,fv=? WHERE id=?",value,rev,id);
+          result.ok=true;result.rev=rev;
+        });
+        return result;
+      }
+    }
     public object Request(Dictionary<string,string> m){
       lock(this){
         var js=Json();var job=Current();
@@ -180,8 +228,10 @@ namespace Shizhen {
           case "migrated":
             Transaction(()=>{Put("legacy","done");Sweep();});break;
           case "list":
-            const string select="SELECT s.data,a.meta,p.album,p.title,p.mark FROM photos p JOIN sources s ON s.id=p.id JOIN analysis a ON a.token=p.token WHERE p.id>? ";
+            const string select="SELECT s.data,a.meta,p.album,p.title,p.mark,coalesce(t.f,0),coalesce(t.fv,0),coalesce(t.p,0),coalesce(t.pv,0) FROM photos p JOIN sources s ON s.id=p.id JOIN analysis a ON a.token=p.token LEFT JOIN story t ON t.id=p.id WHERE p.id>? ";
             return m["key"]=="*"?Query(select+"ORDER BY p.id LIMIT 384",m["after"]):Query(select+"AND p.album=? ORDER BY p.id LIMIT 384",m["after"],m["key"]);
+          case "storyEdit":
+            return StoryEdit(m["id"],m["field"],m["value"],long.Parse(m["rev"]),m["members"].Split(','));
           case "markOf":return MarkOf(m["id"]);
           case "mark":
             if(!MarkIf(m["id"],m.ContainsKey("before")?m["before"]:MarkOf(m["id"]),m["value"]))throw new IOException("标记已在另一端更新");

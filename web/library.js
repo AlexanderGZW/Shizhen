@@ -71,8 +71,8 @@ export async function loadAlbum(key) {
     after = '';
   for (;;) {
     const chunk = await db('list', { key, after });
-    for (const [src, meta, album, albumTitle, mark] of chunk) {
-      const p = { ...JSON.parse(meta), ...JSON.parse(src), album, albumTitle, mark };
+    for (const [src, meta, album, albumTitle, mark, f, fv, pin, pv] of chunk) {
+      const p = { ...JSON.parse(meta), ...JSON.parse(src), album, albumTitle, mark, favorite: +f === 1, fv: +fv || 0, pinned: +pin === 1, pv: +pv || 0 };
       if (!p.exif) p.time = p.modified || 0;
       p.emb = unpack(p.emb, Int8Array);
       p.pixels = unpack(p.pixels, Uint8Array);

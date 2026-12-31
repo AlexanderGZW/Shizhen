@@ -654,4 +654,15 @@ export function feature(scenes, limit = 2, density = 10) {
     if (!days.has(c.p.day)) take(c, '优先覆盖不同日期');
   }
   for (const c of candidates) take(c, c.p.best ? '连拍优选' : '场景代表照');
+  // Keep the automatic choice available when a scene override is released.
+  for (const group of scenes) {
+    const fixed = group.filter((p) => p.pinned && !p.fail);
+    for (const p of group) {
+      p.aiReason = p.pickReason;
+      if (fixed.length) {
+        p.feature = !!p.pinned && !p.fail;
+        p.pickReason = p.feature ? '手动固定代表照' : '';
+      }
+    }
+  }
 }

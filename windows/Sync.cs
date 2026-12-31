@@ -67,6 +67,14 @@ namespace Shizhen {
     readonly string[] ids;
     readonly string[] auto;
     readonly string albumName,snapshot;
+    readonly string[] refs;
+    readonly int[] scene,why;
+    readonly Dictionary<int,int[]> members;
+    readonly Dictionary<int,string> clusters;
+    readonly Dictionary<string,int> slots;
+    static string Opaque(string value){
+      using(var sha=SHA256.Create())return B64(sha.ComputeHash(Encoding.UTF8.GetBytes(value)));
+    }
     readonly Action<string,string,string> signal;
     readonly IPAddress host;
     readonly byte[] mask;
@@ -84,15 +92,32 @@ namespace Shizhen {
     volatile bool disposed;
     public readonly string code;
     public bool Stopped {get{return disposed;}}
-    public SyncSession(Catalog db,Port adapter,string[] list,string[] labels,Action<string,string,string> callback,Inbox inbox=null,BackupStore backup=null,string gallery=null){
+    public SyncSession(Catalog db,Port adapter,string[] list,string[] labels,Action<string,string,string> callback,Inbox inbox=null,BackupStore backup=null,string gallery=null,string journey=null){
       home=backup;
       receiver=inbox;
+      if(journey!=null){
+        if(gallery==null||String.IsNullOrEmpty(journey)||journey=="*"||list.Length>50000||list.Length!=labels.Length)
+          throw new IOException("请先打开一本真实相册");
+        slots=Enumerable.Range(0,list.Length).ToDictionary(i=>list[i]);
+        refs=new string[list.Length];scene=new int[list.Length];why=new int[list.Length];
+        var library=db.StoryLibrary();
+        snapshot=Opaque(library+"|trip|"+journey);
+        for(int i=0;i<list.Length;i++){
+          var info=labels[i].Split('/');
+          if(info.Length!=3||!Int32.TryParse(info[1],out scene[i])||scene[i]<1||!Int32.TryParse(info[2],out why[i])||why[i]<0||why[i]>5)
+            throw new IOException("请刷新场景分组");
+          labels[i]=info[0];
+          refs[i]=Opaque(snapshot+"|"+list[i]);
+        }
+        members=Enumerable.Range(0,scene.Length).GroupBy(i=>scene[i]).ToDictionary(g=>g.Key,g=>g.ToArray());
+        clusters=members.ToDictionary(x=>x.Key,x=>Opaque(String.Join(",",x.Value.Select(i=>refs[i]).OrderBy(v=>v,StringComparer.Ordinal))));
+      }
       if(gallery!=null){
         if(inbox!=null||backup!=null||list.Length<1||list.Length>50000||labels.Length!=list.Length||
           list.Distinct().Count()!=list.Length||labels.Any(s=>!System.Text.RegularExpressions.Regex.IsMatch(s,@"^[0-9]{14}:[0-3]:[A-Z0-9]{1,8}(:[a-f0-9]{64})?$")))
           throw new IOException("请选择 1 至 50000 张带缩略图的照片。");
         albumName=gallery.Substring(0,Math.Min(60,gallery.Length));
-        using(var sha=SHA256.Create())snapshot=B64(sha.ComputeHash(Encoding.UTF8.GetBytes(String.Join(",",list)+"|"+String.Join(",",labels))));
+        if(journey==null)snapshot=Opaque(String.Join(",",list)+"|"+String.Join(",",labels));
       }else if(inbox==null&&(list.Length==0||list.Length>30000||labels.Length!=list.Length||labels.Any(s=>s!="keep"&&s!="review"&&s!="reject")
         ||list.Distinct().Count()!=list.Length))throw new IOException("请选择 1 至 30000 张照片。");
       catalog=db;ids=list;auto=labels;signal=callback;
@@ -119,7 +144,7 @@ namespace Shizhen {
       if(home!=null&&saved==null)home.record=new BackupStore.Data{ip=adapter.ip,adapter=adapter.adapter,parent=Directory.GetParent(receiver.root).FullName,
         port=((IPEndPoint)listener.LocalEndpoint).Port,token=token,pfx=Convert.ToBase64String(certificate.Export(X509ContentType.Pfx))};
       Discovery();
-      code=(albumName!=null?"SZ9|":home!=null?"SZ8|":receiver==null?"SZ5|":"SZ6|")+host+"|"+((IPEndPoint)listener.LocalEndpoint).Port+"|"+fingerprint+"|"+token;
+      code=(refs!=null?"SZ10|":albumName!=null?"SZ9|":home!=null?"SZ8|":receiver==null?"SZ5|":"SZ6|")+host+"|"+((IPEndPoint)listener.LocalEndpoint).Port+"|"+fingerprint+"|"+token;
       timer=new Timer(_=>Expire(),null,2000,2000);
       new Thread(Accept){IsBackground=true}.Start();
     }
@@ -206,8 +231,12 @@ namespace Shizhen {
         }
       }
     }
-    // A one-time offline copy grant. No marks, paths or original reads on this channel.
+    // SZ9 is read-only. Only explicit SZ10 grants can change travel preferences.
+    // The network sees positions in this immutable album, never paths or original bytes.
     void Album(SslStream tls){
+      Dictionary<string,string[]> state=null;
+      Dictionary<int,long> pinVersions=null;
+      long revision=0;
       while(!disposed){
         var a=Receive(tls).Split(' ');
         if(a.Length==1&&a[0]=="CLOSE"){
@@ -215,8 +244,50 @@ namespace Shizhen {
           Dispose();signal("ended","","");return;
         }
         int n;
-        if(a.Length!=2||!Int32.TryParse(a[1],out n)||n<0||n>=ids.Length)return;
-        if(a[0]=="DATES"){
+        if(refs!=null&&a.Length==2&&a[0]=="CHANGES"){
+          long since;
+          if(!long.TryParse(a[1],out since)||since<0)return;
+          var changes=new List<object>();
+          long clock;
+          lock(catalog){
+            clock=catalog.StoryRevision();
+            if(since<clock)foreach(var row in catalog.StoryChanges(since)){
+              int slot;
+              if(!slots.TryGetValue(row[0],out slot))continue;
+              changes.Add(new{slot=slot,f=row[1],fv=row[2],p=row[3],pv=row[4]});
+              if(changes.Count>512)break;
+            }
+          }
+          Reply(tls,new{rev=clock,refresh=changes.Count>512,items=changes});continue;
+        }
+        if(a.Length<2||!Int32.TryParse(a[1],out n)||n<0||n>=ids.Length)return;
+        if(refs!=null&&a.Length==5&&a[0]=="EDIT"){
+          long rev;
+          if(!long.TryParse(a[3],out rev))return;
+          var group=a[2]=="P"?members[scene[n]].Select(i=>ids[i]).ToArray():new[]{ids[n]};
+          Catalog.Change result;
+          lock(gate){
+            if(disposed||Expired())return;
+            result=catalog.StoryEdit(ids[n],a[2],a[4],rev,group);
+            if(result.ok)signal("story",ids[n],new JavaScriptSerializer{MaxJsonLength=int.MaxValue}.Serialize(result));
+          }
+          Reply(tls,new{ok=result.ok,rev=result.rev,selected=result.selected.Length==0?-1:slots[result.selected]});continue;
+        }
+        if(a.Length!=2)return;
+        if(refs!=null&&a[0]=="MOMENTS"){
+          if(n==0){
+            lock(catalog){revision=catalog.StoryRevision();state=catalog.StoryState();}
+            pinVersions=members.ToDictionary(x=>x.Key,x=>x.Value.Max(i=>state.ContainsKey(ids[i])?long.Parse(state[ids[i]][4]):0L));
+          }
+          if(state==null)return;
+          var rows=new List<object>();
+          for(int i=n;i<Math.Min(n+256,ids.Length);i++){
+            string[] flags;
+            if(!state.TryGetValue(ids[i],out flags))flags=new[]{"","0","0","0","0"};
+            rows.Add(new{key=refs[i],cluster=clusters[scene[i]],group=scene[i],reason=why[i],f=flags[1],fv=flags[2],p=flags[3],pv=pinVersions[scene[i]]});
+          }
+          Reply(tls,new{offset=n,items=rows,rev=revision});
+        }else if(a[0]=="DATES"){
           Reply(tls,new{offset=n,items=auto.Skip(n).Take(256).ToArray()});
         }else if(a[0]=="TILES"){
           var page=new List<string>();
@@ -246,7 +317,7 @@ namespace Shizhen {
             }
             signal("reserved","","");Reply(tls,new{status="pending",protocol=8});return;
           }
-          if(hello.Length!=3||hello[0]!=(albumName!=null?"ALBUM9":home!=null?"HOME7":receiver==null?"HELLO":"SEND6")||!Equal(hello[1],token)||hello[2].Length!=43)return;
+          if(hello.Length!=3||hello[0]!=(refs!=null?"TRIP10":albumName!=null?"ALBUM9":home!=null?"HOME7":receiver==null?"HELLO":"SEND6")||!Equal(hello[1],token)||hello[2].Length!=43)return;
           lock(gate){
             if(disposed||Expired()||peer!=null&&!Equal(peer,hello[2]))return;
             if(home!=null&&peer==null){
@@ -265,7 +336,7 @@ namespace Shizhen {
           }
           signal("connected","","");
           if(albumName!=null){
-            Reply(tls,new{count=ids.Length,protocol=9,title=albumName,snapshot=snapshot});
+            Reply(tls,new{count=ids.Length,protocol=refs==null?9:10,title=albumName,snapshot=snapshot});
             client.ReceiveTimeout=45000;
             Album(tls);return;
           }

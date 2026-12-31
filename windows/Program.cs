@@ -87,7 +87,7 @@ namespace Shizhen {
           if(box!=null&&(a=="delivered"||a=="expired")){await FinishPhone(session);return;}
           if(session==sharing||a=="remote")Send(new{type="sync",action=a,id=id,mark=mark,stats=box==null?null:box.Stats()});
         }));}catch(InvalidOperationException){}
-      },box,null,m["op"]=="gallery"?m["albumName"]:null);
+      },box,null,m["op"]=="gallery"||m["op"]=="journey"?m["albumName"]:null,m["op"]=="journey"?m["key"]:null);
       sharing=session;
       if(box!=null)return new{code=session.code,root=box.root};
       return session.code;
@@ -107,7 +107,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.1  ·  本地智能选片";
+      Text="拾帧 0.9.2  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -299,7 +299,7 @@ namespace Shizhen {
                 case "tray":case "startup":case "homeInfo":case "homeStart":case "homeOff":case "homePause":case "homeResume":case "homeAck":reply=HomeAction(data);break;
                 case "homeImport":reply=await HomeImport();break;
                 case "nets":reply=SyncSession.Networks();break;
-                case "gallery":case "receive":case "share":reply=BeginSharing(data);break;
+                case "journey":case "gallery":case "receive":case "share":reply=BeginSharing(data);break;
                 case "finishPhone":await FinishPhone(sharing);reply=true;break;
                 case "stopSharing":EndSharing();reply=true;break;
                 case "copyOriginals":

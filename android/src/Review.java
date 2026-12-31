@@ -76,12 +76,12 @@ public final class Review extends Activity {
     void home(String note){
         stopCamera();disconnect();setup=null;
         title("拾帧   /   手机选片",null);
-        state(note.isEmpty()?"本地图库   ·   0.9.1 测试版":note);
+        state(note.isEmpty()?"本地图库   ·   0.9.2 测试版":note);
         ScrollView scroll=new ScrollView(this);LinearLayout view=box(1);scroll.addView(view);root.addView(scroll,layout(-1,0,1));
         view.addView(button("我的相册   /   时间轴",MINT,()->{gallery=new Gallery(this);gallery.library();}));
-        view.addView(text("浏览手机目录与已保存的电脑相册，离线也能看。",13,DIM));
+        view.addView(text("旅行精选、场景和收藏，离线也能看。",13,DIM));
         view.addView(text("无线导入与选片",22,INK));
-        view.addView(text("01    手机与电脑连接同一可信局域网\n\n02    电脑上打开「手机互联」，选择离线相册、接收原片或选片\n\n03    扫描电脑上的二维码",16,DIM));
+        view.addView(text("01    手机与电脑连接同一可信局域网\n\n02    电脑上打开「手机互联」，选择旅行同步、离线相册或接收原片\n\n03    扫描电脑上的二维码",16,DIM));
         view.addView(new Space(this),layout(-1,dp(22),0));
         view.addView(button("扫码连接电脑",MINT,()->{
             if(checkSelfPermission("android.permission.CAMERA")!=PackageManager.PERMISSION_GRANTED)
@@ -96,7 +96,7 @@ public final class Review extends Activity {
         view.addView(button("使用配对串连接",SURFACE,()->join(direct.getText().toString())));
         TextView privacy=text("隐私与开源许可",13,MINT);privacy.setGravity(Gravity.CENTER);privacy.setMinHeight(dp(46));
         privacy.setOnClickListener(v->{
-            String notice="相机仅用于本机识别二维码，不保存画面。开启家庭备份后将保存 Wi-Fi 名称、目录授权、备份记录和加密的配对信息。位置权限只用于核对 Wi-Fi 名称，不读取坐标。相册只读取主动授权的目录，并在应用内保存日期、目录索引与缩略图。移除相册可清除该副本。手机不申请全相册权限，不连接云端。配对期间的操作会写入电脑图库。使用结束后请在电脑端停止共享。\n\nZXing Core 3.5.3 · ZXing Authors\nhttps://github.com/zxing/zxing\n";
+            String notice="相机仅用于本机识别二维码，不保存画面。开启家庭备份后将保存 Wi-Fi 名称、目录授权、备份记录和加密的配对信息。位置权限只用于核对 Wi-Fi 名称，不读取坐标。旅行同步可交换整本授权相册的缩略图、场景、精选和 RAW 摘要，并双向更新收藏和代表照。相册只读取主动授权的目录，并在应用内保存日期、目录索引与缩略图。移除相册可清除该副本。手机不申请全相册权限，不连接云端。配对期间的操作会写入电脑图库。使用结束后请在电脑端停止共享。\n\nZXing Core 3.5.3 · ZXing Authors\nhttps://github.com/zxing/zxing\n";
             try(InputStream in=getAssets().open("Apache-2.0.txt")){
                 notice+=new Scanner(in,"UTF-8").useDelimiter("\\A").next();
             }catch(Exception ignored){}
@@ -133,7 +133,7 @@ public final class Review extends Activity {
                             LuminanceSource src=new PlanarYUVLuminanceSource(bytes,sz.width,sz.height,0,0,sz.width,sz.height,false);
                             qr=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src))).getText();
                         }catch(Exception ignored){return;}
-                        if(qr.startsWith("SZ5|")||qr.startsWith("SZ6|")||qr.startsWith("SZ7|")||qr.startsWith("SZ8|")||qr.startsWith("SZ9|")){stopCamera();join(qr);}
+                        if(qr.startsWith("SZ5|")||qr.startsWith("SZ6|")||qr.startsWith("SZ7|")||qr.startsWith("SZ8|")||qr.startsWith("SZ9|")||qr.startsWith("SZ10|")){stopCamera();join(qr);}
                         else state("请扫描拾帧电脑端的二维码");
                     });camera.startPreview();
                 }catch(Exception ex){main.post(()->home("无法使用相机，请粘贴配对串"));}

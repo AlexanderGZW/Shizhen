@@ -59,6 +59,22 @@ namespace Shizhen {
           }
           Console.WriteLine("PASS | SZ9 isolated gallery, no file names, scope, mark denial, close");
         }
+        using(var trip=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},
+          new[]{"abc123"},new[]{"20240301123500:1:CR2/2/5"},(a,b,c)=>{},null,null,"trip","42")){
+          var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+          using(var test=Process.Start(pi)){
+            test.StandardInput.WriteLine(trip.code);
+            Check(test.StandardOutput.ReadLine()=="favorite","favorite sync");
+            var state=db.StoryState()["abc123"];
+            Check(state[1]=="1"&&state[3]=="1"&&db.MarkOf("abc123")=="review","independent user intent");
+            var edit=db.StoryEdit("abc123","F","0",long.Parse(state[2]),new[]{"abc123"});
+            Check(edit.ok,"PC favorite");
+            test.StandardInput.WriteLine(edit.rev);
+            Check(test.StandardOutput.ReadLine()=="trip"&&test.WaitForExit(6000)&&test.ExitCode==0,"trip merge");
+          }
+          Console.WriteLine("PASS | travel snapshots, phone favorite and pin, desktop changes, stale and repeated edits");
+        }
         var box=new Inbox(root);
         using(var receiver=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},new string[0],new string[0],(a,b,c)=>{},box)){
           var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){

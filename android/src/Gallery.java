@@ -31,8 +31,13 @@ final class Gallery {
     ArrayList<Day> days;
     ListView list;
     TextView dateLabel;
-    int columns=3,lines,selected=-1,first,top;
+    int columns=3,gridColumns=3,storyColumns=1,lines,selected=-1,first,top;
     boolean library;
+    int mode,visible,waiting;
+    long revision;
+    static final String[] TABS={"全部","精选","场景","收藏"};
+    LinearLayout actions;
+    TextView recommendation;
     Gallery(Review u){ui=u;db=new GalleryStore(u);}
     static SharedPreferences grants(Context c){return c.getSharedPreferences("gallery_grants",Context.MODE_PRIVATE);}
     static boolean owns(Context c,String key){return grants(c).contains(key);}
@@ -47,7 +52,9 @@ final class Gallery {
     void detach(){
         if(peer!=null){
             Link old=peer;peer=null;if(ui.link==old)ui.link=null;
-            new Thread(old::close).start();
+            if(old.journey&&album!=null&&album.linked()){
+                worker.execute(()->{try{old.call("CLOSE");}catch(IOException ignored){}finally{old.close();}});
+            }else new Thread(old::close).start();
         }
     }
     void close(){
@@ -78,10 +85,11 @@ final class Gallery {
     void back(){
         if(library)ui.home("");
         else if(selected>=0)grid();
+        else if(mode<0&&album!=null)open(album.key,2);
         else library();
     }
     void library(){
-        int e=++epoch;detach();album=null;selected=-1;list=null;library=true;
+        int e=++epoch;mode=0;detach();album=null;selected=-1;list=null;library=true;
         ui.title("我的相册",this::back);ui.state("正在读取本机索引…");
         run(e,()->{
             ArrayList<Album> all=db.albums();long bytes=db.bytes();
@@ -125,7 +133,7 @@ final class Gallery {
             }
             LinearLayout info=ui.box(1);
             TextView name=ui.text(a.title,19,ui.INK);name.setMaxLines(2);info.addView(name);
-            info.addView(ui.text(a.source()+"   ·   "+a.count+" 张\n已缓存 "+a.cached+" 张",13,ui.MINT));
+            info.addView(ui.text(a.source()+"   ·   "+a.count+" 张\n已缓存 "+a.cached+" 张"+(a.pending>0?" · 待同步 "+a.pending+" 项":""),13,ui.MINT));
             card.addView(info,ui.layout(0,-2,1));card.addView(ui.button(" 管理 ",ui.SURFACE,()->manage(a)));
             card.setOnClickListener(v->open(a.key));
             LinearLayout.LayoutParams lp=ui.layout(-1,-2,0);lp.topMargin=ui.dp(9);shelf.addView(card,lp);
@@ -134,9 +142,9 @@ final class Gallery {
     }
     void manage(Album a){
         AlertDialog.Builder b=new AlertDialog.Builder(ui).setTitle(a.title)
-            .setMessage(a.local()?"刷新将重新检查已授权目录。移除相册不会中断同目录的家庭备份。":"这是独立保存的电脑快照。重新分享相同范围可补充未缓存的缩略图。")
+            .setMessage(a.local()?"刷新将重新检查已授权目录。移除相册不会中断同目录的家庭备份。":a.linked()?"扫描同一相册的旅行同步码可合并收藏与固定的代表照。退出本册后停止在线同步。":"这是独立保存的电脑快照。重新分享相同范围可补充未缓存的缩略图。")
             .setNegativeButton("取消",null).setNeutralButton("移除相册",(d,w)->new AlertDialog.Builder(ui)
-                .setTitle("移除此相册与缓存？").setMessage("仅从拾帧手机相册移除，原片和备份保留。")
+                .setTitle("移除此相册与缓存？").setMessage((a.pending>0?"将丢弃 "+a.pending+" 项尚未同步的改动。":"")+"收藏、固定与缩略图将从手机移除。保留原片、备份和电脑记录。")
                 .setNegativeButton("取消",null).setPositiveButton("移除",(q,j)->{
                     int e=++epoch;run(e,()->{db.remove(a.key);memory.evictAll();post(e,()->{release(a.key);library();});});
                 }).show());
@@ -220,43 +228,50 @@ final class Gallery {
         run(e,()->{
             JSONObject hi=new JSONObject(link.connect());
             int n=hi.getInt("count");String key=hi.getString("snapshot"),title=hi.getString("title");
-            if(hi.getInt("protocol")!=9||n<1||n>50000||!key.matches("[\\w-]{43}")||title.length()>60)throw new IOException();
+            if(hi.getInt("protocol")!=(link.journey?10:9)||n<1||n>50000||!key.matches("[\\w-]{43}")||title.length()>60)throw new IOException();
             post(e,()->{
-                ui.title("保存离线相册",this::library);ui.state("已验证电脑   ·   只读");
+                ui.title(link.journey?"连接旅行相册":"保存离线相册",this::library);ui.state(link.journey?"双端同步   ·   收藏与代表照":"已验证电脑   ·   只读");
                 ui.root.addView(ui.text(title+"   /   "+n+" 张",21,ui.INK));
-                ui.root.addView(ui.text("保存日期、格式、缩略图及 RAW 内容摘要，供本机匹配同一原片。请保持本页打开，返回将停止接收。断线后已缓存的照片仍可查看。\n\n总缓存限定 512 MiB，旧图可能被清理。",15,ui.DIM));
-                ui.gap(12);ui.root.addView(ui.button("保存到我的相册",ui.MINT,()->download(link,key,title,n)));
+                ui.root.addView(ui.text(link.journey?"保存整本相册的缩略图、日期、格式、RAW 摘要与电脑场景精选。确认后将提交本册离线收藏和代表照改动。前台列表会自动获取电脑改动，不传原片。":"保存日期、格式、缩略图及 RAW 内容摘要，供本机匹配同一原片。请保持本页打开，返回将停止接收。断线后已缓存的照片仍可查看。\n\n总缓存限定 512 MiB，旧图可能被清理。",15,ui.DIM));
+                ui.gap(12);ui.root.addView(ui.button(link.journey?"确认并同步":"保存到我的相册",ui.MINT,()->download(link,link.journey?"trip-"+key:key,title,n)));
             });
         });
     }
     JSONArray read(Link link,String command,int pos,int max,int n)throws Exception{
         JSONObject data=new JSONObject(link.call(command+" "+pos));
         JSONArray items=data.getJSONArray("items");
+        if(command.equals("MOMENTS")&&pos==0)revision=data.getLong("rev");
         if(data.getInt("offset")!=pos||items.length()==0||items.length()>max||pos+items.length()>n)throw new IOException();
         return items;
     }
     void download(Link link,String key,String title,int n){
-        int e=++epoch;ui.title("保存离线相册",this::library);ui.state("正在读取日期…");
+        int e=++epoch;selected=-1;mode=0;ui.title(link.journey?"同步旅行相册":"保存离线相册",this::library);ui.state("正在读取日期…");
         ProgressBar bar=new ProgressBar(ui,null,android.R.attr.progressBarStyleHorizontal);
         bar.setMax(n);ui.root.addView(bar);
         ui.root.addView(ui.text("请保持本页打开。停止后可在相册查看已保存的缩略图。",15,ui.DIM));
         ui.root.addView(ui.button("停止并返回相册",ui.SURFACE,this::library));
         run(e,()->{
             // Confirmation may outlive the idle timeout. Reconnect with the same pin and peer.
-            if(!key.equals(new JSONObject(link.connect()).getString("snapshot")))throw new IOException();
+            JSONObject hello=new JSONObject(link.connect());
+            if(!key.equals((link.journey?"trip-":"")+hello.getString("snapshot"))||hello.getInt("count")!=n)throw new IOException();
+            if(link.journey)Journey.begin(db.db());
             db.begin();
             for(int at=0;at<n;){
                 check(e);
                 JSONArray dates=read(link,"DATES",at,256,n);
+                JSONArray data=link.journey?read(link,"MOMENTS",at,256,n):null;
+                if(data!=null&&dates.length()!=data.length())throw new IOException();
                 for(int j=0;j<dates.length();j++){
                     String s=dates.getString(j);
                     if(!s.matches("[0-9]{14}:[0-3]:[A-Z0-9]{1,8}(:[a-f0-9]{64})?"))throw new IOException();
                     String[] fields=s.split(":");
                     if(!fields[0].equals("00000000000000"))java.time.LocalDateTime.parse(fields[0],GalleryImages.FORMAT);
-                    db.stage(""+at++,fields.length==4?"raw:"+fields[3]:s,fields[0],Integer.parseInt(fields[1]),fields[2]);
+                    String ref=data==null?""+at:Journey.stage(db.db(),data.getJSONObject(j),at);
+                    db.stage(ref,fields.length==4?"raw:"+fields[3]:s,fields[0],Integer.parseInt(fields[1]),fields[2]);at++;
                 }
             }
             check(e);db.publish(key,title);
+            Journey.Edit conflict=link.journey?Journey.send(db,link,key,()->check(e)):null;
             memory.evictAll();
             long received=0;
             for(int at=0;at<n;){
@@ -277,18 +292,24 @@ final class Gallery {
                 final int done=at;
                 post(e,()->{ui.state("缩略图   "+done+" / "+n);bar.setProgress(done);});
             }
-            try{link.call("CLOSE");}catch(IOException ignored){}
-            post(e,()->{detach();open(key);});
+            if(!link.journey)try{link.call("CLOSE");}catch(IOException ignored){}
+            post(e,()->{
+                if(!link.journey)detach();
+                if(conflict!=null)resolve(conflict,key,title,n);
+                else open(key,link.journey?1:0);
+            });
         });
     }
 
-    void open(String key){
-        int e=++epoch;library=false;selected=-1;first=top=0;
+    void open(String key){open(key,0);}
+    void open(String key,int view){
+        int e=++epoch;library=false;selected=-1;first=top=0;mode=view;
         ui.title("照片",this::library);ui.state("正在加载时间轴…");
         run(e,()->{
-            ArrayList<Day> groups=db.days(key);
+            Journey.ensure(db,key);
+            ArrayList<Day> groups=db.days(key,view);
             for(Album a:db.albums())if(key.equals(a.key)){
-                post(e,()->{album=a;days=groups;grid();});return;
+                post(e,()->{album=a;days=groups;waiting=a.pending;visible=groups.isEmpty()?0:groups.get(groups.size()-1).first+groups.get(groups.size()-1).size;grid();});return;
             }
             post(e,this::library);
         });
@@ -324,22 +345,38 @@ final class Gallery {
     }
     void grid(){
         int e=++epoch;selected=-1;library=false;
-        ui.title(album.title,this::library);ui.header.setSingleLine();
-        ui.state(album.source()+"   ·   "+album.count+" 张   ·   "+(album.local()?"按需读取":"已缓存 "+album.cached+" 张"));
-        if(days.isEmpty()){
-            ui.root.addView(ui.text("这个目录里没有支持的照片。可在相册管理中刷新。",16,ui.DIM));return;
+        list=null;
+        ui.title(mode<0?"场景 "+(-mode):album.title,this::back);ui.header.setSingleLine();
+        ui.state(album.source()+"  ·  "+visible+(mode==2?" 组":" 张")+"  ·  "+
+            (waiting>0?waiting+" 项待同步":album.linked()?(peer==null?"离线":"已连接"):mode==0?"按日期浏览":"本机时间分组"));
+        LinearLayout nav=ui.box(0);ui.root.addView(nav);
+        for(int i=0;i<TABS.length;i++){
+            int tab=i;
+            ui.add(nav,ui.button(TABS[i],(mode<0?2:mode)==i?ui.MINT:ui.SURFACE,()->open(album.key,tab)));
         }
+        if(album.linked()){
+            if(peer!=null&&waiting==0)watch(e);
+            TextView sync=ui.text(peer==null?"离线改动已保存在手机 · 回首页扫码同步":"同步收藏与代表照   ↻   获取电脑改动",13,ui.MINT);
+            sync.setGravity(Gravity.CENTER);sync.setMinHeight(ui.dp(38));sync.setOnClickListener(v->sync());
+            ui.root.addView(sync);
+        }
+        if(days.isEmpty()){
+            ui.root.addView(ui.text(mode==3?"暂无收藏，点开照片后轻触「收藏」。":mode==1?"暂无精选，在场景里选择一张照片并设为代表。":"暂无照片，可在相册管理中刷新。",16,ui.DIM));return;
+        }
+        boolean story=mode==1||mode==2;
+        columns=story?storyColumns:gridColumns;
         lines=0;
         for(Day d:days){d.line=lines;lines+=1+(d.size+columns-1)/columns;}
         LinearLayout toolbar=ui.box(0);ui.root.addView(toolbar);
         dateLabel=ui.button("跳转日期",ui.SURFACE,()->jump(4,""));
         dateLabel.setTextSize(14);
         toolbar.addView(dateLabel,ui.layout(0,-2,1));
-        if(album.local())toolbar.addView(ui.button(" 缓存本册 ",ui.SURFACE,()->prepare(album)));
+        if(album.local()&&mode==0)toolbar.addView(ui.button(" 缓存本册 ",ui.SURFACE,()->prepare(album)));
         toolbar.addView(ui.button("  "+columns+" 列  ",ui.MINT,()->{
             Day d=day(list.getFirstVisiblePosition(),false);
             int offset=Math.max(0,list.getFirstVisiblePosition()-d.line-1)*columns;
-            columns=columns==3?4:columns==4?2:3;
+            if(story)storyColumns=columns==1?2:1;
+            else gridColumns=columns==3?4:columns==4?2:3;
             first=top=0;grid();list.setSelection(d.line+(offset==0?0:1+offset/columns));
         }));
         list=new ListView(ui);list.setDivider(null);list.setCacheColorHint(0);list.setVerticalScrollBarEnabled(true);
@@ -359,7 +396,7 @@ final class Gallery {
                 if(last!=d.line){dateLabel.setText(pretty(d.date)+"   ▾");last=d.line;}
             }
         });
-        ui.root.addView(list,ui.layout(-1,0,1));list.setSelectionFromTop(first,top);
+        ui.root.addView(list,ui.layout(-1,0,1));list.setSelectionFromTop(Math.min(first,lines-1),top);
     }
     // Avoid opening a long queue of off-screen original files during fast scrolling.
     static class Request {
@@ -397,11 +434,14 @@ final class Gallery {
                     slot.setBackground(ui.bg(ui.SURFACE,5));slot.setClipToOutline(true);
                     TextView label=ui.text("",12,ui.DIM);label.setGravity(Gravity.CENTER);slot.addView(label);
                     ImageView pic=new ImageView(ui);pic.setScaleType(ImageView.ScaleType.CENTER_CROP);slot.addView(pic);
+                    TextView badge=ui.text("",columns==1?14:11,ui.INK);badge.setGravity(columns==1?Gravity.START:Gravity.CENTER);
+                    if(columns==1)badge.setPadding(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(8));
+                    badge.setBackgroundColor(0xc0131619);slot.addView(badge,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
                     row.addView(slot,lp);
                 }
             }
             int w=parent.getWidth()>0?parent.getWidth():ui.getResources().getDisplayMetrics().widthPixels-ui.dp(28);
-            row.setLayoutParams(new AbsListView.LayoutParams(-1,w/columns));
+            row.setLayoutParams(new AbsListView.LayoutParams(-1,columns==1?Math.min(ui.dp(252),w*2/3):w/columns));
             for(int i=0;i<columns;i++){
                 int index=d.first+(p-d.line-1)*columns+i;
                 FrameLayout slot=(FrameLayout)row.getChildAt(i);
@@ -411,7 +451,12 @@ final class Gallery {
                 retire(slot);slot.setContentDescription("照片 "+(index+1));
                 ImageView pic=(ImageView)slot.getChildAt(1);pic.setImageDrawable(null);
                 TextView status=(TextView)slot.getChildAt(0);status.setText("·");
+                slot.getChildAt(2).setVisibility(View.GONE);
                 slot.setOnClickListener(v->{
+                    if(mode==2){
+                        run(e,()->{int scene=item(e,album.key,index).scene;post(e,()->open(album.key,-scene));});
+                        return;
+                    }
                     first=list.getFirstVisiblePosition();top=list.getChildAt(0)==null?0:list.getChildAt(0).getTop();
                     detail(index);
                 });
@@ -427,7 +472,7 @@ final class Gallery {
         if(pageEpoch!=e||!key.equals(pageAlbum)){pages.evictAll();pageAlbum=key;pageEpoch=e;}
         int start=pos/PAGE*PAGE;
         ArrayList<Photo> batch=pages.get(start);
-        if(batch==null){batch=db.page(key,start);pages.put(start,batch);}
+        if(batch==null){batch=db.page(key,start,mode);pages.put(start,batch);}
         return batch.get(pos-start);
     }
     void bind(int e,int pos,boolean detail,FrameLayout slot,ImageView pic,TextView status){
@@ -460,7 +505,18 @@ final class Gallery {
                 if(request.stale||request!=slot.getTag())return;
                 pic.setImageBitmap(image);
                 status.setText(image!=null?"":a.local()?p.ext+"\n无法预览":p.ext+"\n未缓存");
-                if(detail){
+                if(!detail){
+                    TextView badge=(TextView)slot.getChildAt(2);
+                    String message=(p.favorite?"♥  ":"")+(mode==2?"场景 "+p.scene+" · "+p.members+" 张":
+                        p.pinned?"已固定":p.pick?(mode==1?Journey.REASONS[p.reason]:"精选"):"");
+                    if(columns==1&&mode==1)message="场景 "+p.scene+"   ·   "+message;
+                    badge.setText(message);badge.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);
+                }else{
+                    recommendation.setText("场景 "+p.scene+"   ·   "+(p.pinned?"手动固定代表照":p.pick?Journey.REASONS[p.reason]:"未选为代表照"));
+                    actions.removeAllViews();
+                    ui.add(actions,ui.button(p.favorite?"取消收藏":"♡ 收藏",p.favorite?ui.GOLD:ui.SURFACE,()->change(p,false,pos)));
+                    ui.add(actions,ui.button(p.pinned?"解除固定":"设为代表",p.pinned?ui.MINT:ui.SURFACE,()->change(p,true,pos)));
+                    ui.add(actions,ui.button("同组 "+p.members+" 张",ui.SURFACE,()->open(a.key,-p.scene)));
                     String source=new String[]{"无日期","拍摄时间","文件名推测","修改时间"}[p.kind];
                     ui.state(pretty(p.stamp)+(p.kind==0?"":"  "+p.stamp.substring(8,10)+":"+p.stamp.substring(10,12))+"   ·   "+source);
                     caption.setText(p.ext+"    /    "+a.source()+"    /    "+(image==null?(a.local()?"请检查授权或导入电脑快照":"请重新扫码补图"):preview?"本机预览":"离线缩略图"));
@@ -470,23 +526,127 @@ final class Gallery {
     }
     TextView caption;
     void detail(int pos){
-        if(pos<0||pos>=album.count)return;
+        if(pos<0||pos>=visible)return;
         int e=++epoch;
         if(selected>=0){
             Day d=day(pos,true);first=d.line+1+(pos-d.first)/columns;top=0;
         }
         selected=pos;list=null;
-        ui.title((pos+1)+"  /  "+album.count,this::grid);
+        ui.title((pos+1)+"  /  "+visible,this::grid);
         FrameLayout box=new FrameLayout(ui);
         TextView status=ui.text("载入中…",16,ui.DIM);status.setGravity(Gravity.CENTER);box.addView(status);
         ImageView pic=new ImageView(ui);pic.setScaleType(ImageView.ScaleType.FIT_CENTER);box.addView(pic);
         ui.root.addView(box,ui.layout(-1,0,1));
-        caption=ui.text("左右滑动切换，双指缩放",14,ui.DIM);ui.root.addView(caption);
+        recommendation=ui.text("",16,ui.MINT);ui.root.addView(recommendation);
+        actions=ui.box(0);ui.root.addView(actions);
+        caption=ui.text("左右滑动切换，双指缩放",13,ui.DIM);ui.root.addView(caption);
         LinearLayout nav=ui.box(0);ui.root.addView(nav);
         ui.add(nav,ui.button("上一张",ui.SURFACE,()->detail(pos-1)));
-        ui.add(nav,ui.button("时间轴",ui.MINT,this::grid));
+        ui.add(nav,ui.button("返回列表",ui.MINT,this::grid));
         ui.add(nav,ui.button("下一张",ui.SURFACE,()->detail(pos+1)));
         zoom(box,pic,pos);bind(e,pos,true,box,pic,status);
+    }
+    // Poll only while this album grid is visible. The backup service owns no
+    // gallery connection and does not wake the device for travel changes.
+    void watch(int e){
+        ui.main.postDelayed(()->{
+            if(closed||epoch!=e||peer==null)return;
+            if(!ui.foreground){watch(e);return;}
+            Link link=peer;
+            Album a=album;
+            worker.execute(()->{
+                try{
+                    if(epoch!=e)return;
+                    JSONObject delta;
+                    try{delta=new JSONObject(link.call("CHANGES "+revision));}
+                    catch(IOException stale){
+                        if(!a.key.equals("trip-"+new JSONObject(link.connect()).getString("snapshot")))throw new IOException();
+                        delta=new JSONObject(link.call("CHANGES "+revision));
+                    }
+                    check(e);
+                    if(delta.getBoolean("refresh")){post(e,this::sync);return;}
+                    boolean changed=Journey.changes(db,a.key,delta.getJSONArray("items"));
+                    revision=delta.getLong("rev");
+                    post(e,()->{
+                        if(changed){
+                            ui.toast("已同步电脑改动");
+                            int row=list==null?0:list.getFirstVisiblePosition();
+                            open(a.key,mode);first=row;
+                        }else watch(e);
+                    });
+                }catch(CancellationException ignored){}
+                catch(Exception ex){post(e,()->{detach();grid();});}
+            });
+        },4000);
+    }
+    void sync(){
+        if(peer==null){ui.toast("请从首页扫描电脑的旅行同步码");return;}
+        download(peer,album.key,album.title,album.count);
+    }
+    void resolve(Journey.Edit edit,String key,String title,int count){
+        int e=epoch;
+        ui.title("同步待确认",this::library);
+        selected=-1;
+        ui.state("两端记录均已保留");
+        String action=edit.field.equals("P")?(edit.val==1?"设为代表":"解除固定"):(edit.val==1?"收藏":"取消收藏");
+        String which=edit.slot<0?"照片已移出共享范围":pretty(edit.stamp)+" · 场景 "+edit.scene+" · 第 "+(edit.slot+1)+" 张";
+        ui.root.addView(ui.text(which+"\n手机选择了「"+action+"」。"+(edit.regrouped()?"电脑分组已改变。":"电脑已有新选择。"),16,ui.INK));
+        if(edit.slot>=0&&!edit.regrouped()){
+            LinearLayout row=ui.box(0);ui.root.addView(row,ui.layout(-1,0,1));
+            for(int i=0;i<2;i++){
+                boolean mobile=i==0;
+                int slot=mobile?edit.slot:edit.other;
+                LinearLayout panel=ui.box(1);row.addView(panel,ui.layout(0,-1,1));
+                ImageView pic=new ImageView(ui);pic.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                panel.addView(pic,ui.layout(-1,0,1));
+                String choice=edit.field.equals("F")?(mobile?edit.val==1:slot>=0)?"收藏":"不收藏":
+                    (mobile?edit.val==1:slot>=0)?"第 "+(slot+1)+" 张":"自动精选";
+                panel.addView(ui.text((mobile?"手机":"电脑")+" · "+choice,13,ui.MINT));
+                if(slot>=0&&slot<count)run(e,()->{
+                    Bitmap b=GalleryImages.decode(db.read(db.tileId(key,slot)));
+                    post(e,()->pic.setImageBitmap(b));
+                });
+            }
+        }
+        if(edit.slot>=0)ui.root.addView(ui.button("使用手机选择",ui.MINT,()->run(e,()->{
+            db.db().execSQL("UPDATE edits SET expected=?,cluster=? WHERE album=? AND ref=? AND field=?",
+                new Object[]{edit.current,edit.currentCluster,key,edit.ref,edit.field});
+            post(e,()->download(peer,key,title,count));
+        })));
+        ui.gap(10);
+        ui.root.addView(ui.button("保留电脑结果",ui.SURFACE,()->run(e,()->{
+            db.db().execSQL(Journey.REMOVE,new Object[]{key,edit.ref,edit.field});
+            post(e,()->download(peer,key,title,count));
+        })));
+        ui.gap(10);ui.root.addView(ui.button("稍后处理",ui.SURFACE,()->open(key)));
+    }
+    void change(Photo photo,boolean pin,int pos){
+        int e=epoch;Album a=album;Link link=peer;
+        actions.removeAllViews();
+        // Persist the tap even if the user immediately backs out or loses Wi-Fi.
+        worker.execute(()->{
+            try{
+                Journey.edit(db,a,photo,pin);
+                boolean offline=false;
+                Journey.Edit conflict=null;
+                if(a.linked()&&link!=null&&!closed){
+                    try{
+                        if(!a.key.equals("trip-"+new JSONObject(link.connect()).getString("snapshot")))throw new IOException();
+                        conflict=Journey.send(db,link,a.key,()->{});
+                    }catch(Exception ex){offline=true;}
+                }
+                final boolean lost=offline;
+                final Journey.Edit pending=conflict;
+                int count=Journey.pending(db.db(),a.key).size();
+                post(e,()->{
+                    waiting=count;
+                    if(lost)detach();
+                    if(pending!=null){resolve(pending,a.key,a.title,a.count);return;}
+                    ui.toast(count>0?"已保存在手机，重新扫码后同步":a.linked()?"已同步到电脑":"已保存在本机");
+                    if(mode==3||mode==1&&pin)open(a.key,mode);else detail(pos);
+                });
+            }catch(Exception ex){post(e,()->{ui.toast("未能保存，请检查可用空间");detail(pos);});}
+        });
     }
     void zoom(FrameLayout box,ImageView image,int pos){
         ScaleGestureDetector pinch=new ScaleGestureDetector(ui,new ScaleGestureDetector.SimpleOnScaleGestureListener(){

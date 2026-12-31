@@ -23,16 +23,20 @@ final class GalleryStore extends SQLiteOpenHelper {
     static final String MINUS="CREATE TRIGGER sub_size AFTER DELETE ON tiles BEGIN UPDATE budget SET bytes=bytes-length(old.image); END";
     static final class Album {
         final String key,title;
-        final int count,cached;
-        Album(Cursor c){key=c.getString(0);title=c.getString(1);count=c.getInt(2);cached=c.getInt(3);}
+        final int count,cached,pending;
+        Album(Cursor c){key=c.getString(0);title=c.getString(1);count=c.getInt(2);cached=c.getInt(3);pending=c.getInt(4);}
         boolean local(){return key.startsWith("content:");}
-        String source(){return local()?"手机目录":"电脑快照";}
+        boolean linked(){return key.startsWith("trip-");}
+        String source(){return linked()?"旅行同步":local()?"手机目录":"电脑快照";}
     }
     static final class Photo {
         final long id;
         final String ref,stamp,ext;
-        final int kind;
-        Photo(Cursor c){id=c.getLong(0);ref=c.getString(1);stamp=c.getString(2);kind=c.getInt(3);ext=c.getString(4);}
+        final int kind,scene,reason,members;
+        final boolean favorite,pinned,pick;
+        Photo(Cursor c){id=c.getLong(0);ref=c.getString(1);stamp=c.getString(2);kind=c.getInt(3);ext=c.getString(4);
+            scene=c.getInt(5);reason=c.getInt(6);favorite=c.getInt(7)!=0;pinned=c.getInt(8)!=0;
+            pick=c.getInt(9)!=0;members=c.getInt(10);}
     }
     static final class Day {
         final String date;
@@ -40,7 +44,7 @@ final class GalleryStore extends SQLiteOpenHelper {
         int line;
         Day(String d,int f,int s){date=d;first=f;size=s;}
     }
-    GalleryStore(Context context){super(context.getApplicationContext(),"gallery09.sqlite",null,1);}
+    GalleryStore(Context context){super(context.getApplicationContext(),"gallery09.sqlite",null,2);}
     public void onConfigure(SQLiteDatabase db){
         db.setForeignKeyConstraintsEnabled(true);
         if(db.getVersion()==0)db.execSQL("PRAGMA auto_vacuum=FULL");
@@ -51,9 +55,9 @@ final class GalleryStore extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX least ON tiles(used,id)");
         db.execSQL("CREATE TABLE budget(bytes INTEGER)");
         db.execSQL("INSERT INTO budget VALUES(0)");
-        db.execSQL(PLUS);db.execSQL(MINUS);
+        db.execSQL(PLUS);db.execSQL(MINUS);Journey.install(db);
     }
-    public void onUpgrade(SQLiteDatabase db,int old,int next){throw new IllegalStateException();}
+    public void onUpgrade(SQLiteDatabase db,int old,int next){if(old==1)Journey.install(db);}
     SQLiteDatabase db(){return getWritableDatabase();}
     void transaction(Runnable r){
         SQLiteDatabase d=db();d.beginTransaction();
@@ -62,14 +66,14 @@ final class GalleryStore extends SQLiteOpenHelper {
     long bytes(){return DatabaseUtils.longForQuery(db(),"SELECT bytes FROM budget",null);}
     ArrayList<Album> albums(){
         ArrayList<Album> list=new ArrayList<>();
-        try(Cursor c=db().rawQuery("SELECT a.key,a.title,count(p.id),count(t.id) FROM albums a LEFT JOIN photos p ON p.album=a.key LEFT JOIN tiles t ON t.id=p.id GROUP BY a.key ORDER BY a.updated DESC",null)){
+        try(Cursor c=db().rawQuery("SELECT a.key,a.title,count(p.id),count(t.id),(SELECT count(*) FROM edits e WHERE e.album=a.key) FROM albums a LEFT JOIN photos p ON p.album=a.key LEFT JOIN tiles t ON t.id=p.id GROUP BY a.key ORDER BY a.updated DESC",null)){
             while(c.moveToNext())list.add(new Album(c));
         }
         return list;
     }
-    ArrayList<Day> days(String key){
+    ArrayList<Day> days(String key,int view){
         ArrayList<Day> list=new ArrayList<>();int start=0;
-        try(Cursor c=db().rawQuery(DAYS,new String[]{key})){
+        try(Cursor c=db().rawQuery(DAYS.replace(" GROUP BY",Journey.filter(view)+" GROUP BY"),new String[]{key})){
             while(c.moveToNext()){
                 int size=c.getInt(1);
                 list.add(new Day(c.getString(0),start,size));start+=size;
@@ -77,9 +81,9 @@ final class GalleryStore extends SQLiteOpenHelper {
         }
         return list;
     }
-    ArrayList<Photo> page(String key,int offset){
+    ArrayList<Photo> page(String key,int offset,int view){
         ArrayList<Photo> list=new ArrayList<>();
-        try(Cursor c=db().rawQuery(FETCH,new String[]{key,""+offset})){
+        try(Cursor c=db().rawQuery(FETCH.replace("ext FROM","ext,scene,reason,f,p,chosen,members FROM").replace(" ORDER BY",Journey.filter(view)+" ORDER BY"),new String[]{key,""+offset})){
             while(c.moveToNext())list.add(new Photo(c));
         }
         return list;
@@ -103,6 +107,8 @@ final class GalleryStore extends SQLiteOpenHelper {
             db().execSQL(PRUNE,new String[]{key});
             db().execSQL(ADD,new String[]{key});
             db().execSQL("INSERT OR REPLACE INTO albums VALUES(?,?,?)",new Object[]{key,title,System.currentTimeMillis()});
+            if(key.startsWith("trip-"))Journey.merge(db(),key);
+            else Journey.local(db(),key);
             db().execSQL("DROP TABLE incoming");
         });
     }
@@ -110,6 +116,7 @@ final class GalleryStore extends SQLiteOpenHelper {
         transaction(()->{
             db().execSQL("DELETE FROM photos WHERE album=?",new String[]{key});
             db().execSQL("DELETE FROM albums WHERE key=?",new String[]{key});
+            db().execSQL("DELETE FROM edits WHERE album=?",new String[]{key});
         });
     }
     void clear(){db().execSQL("DELETE FROM tiles");}
@@ -143,7 +150,8 @@ final class GalleryStore extends SQLiteOpenHelper {
         });
     }
     long tileId(String key,int pos){
-        try(Cursor c=db().rawQuery("SELECT id FROM photos WHERE album=? AND ref=?",new String[]{key,""+pos})){
+        String column=key.startsWith("trip-")?"slot":"ref";
+        try(Cursor c=db().rawQuery("SELECT id FROM photos WHERE album=? AND "+column+"=?",new String[]{key,""+pos})){
             if(!c.moveToFirst())throw new IllegalStateException();
             return c.getLong(0);
         }

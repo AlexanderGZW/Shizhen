@@ -14,7 +14,7 @@ import javax.net.ssl.*;
 final class Link implements Closeable {
     String address;
     final String token, client;
-    final boolean upload,home,staged,gallery;
+    final boolean upload,home,staged,gallery,journey;
     interface Route {void bind(Socket s)throws IOException;}
     Route route;
     final int port;
@@ -26,7 +26,7 @@ final class Link implements Closeable {
     Link(String code) throws IOException {this(code,null);}
     Link(String code,String device) throws IOException {
         String[] parts=code.trim().split("\\|",-1);
-        gallery="SZ9".equals(parts[0]);staged="SZ8".equals(parts[0]);home=staged||"SZ7".equals(parts[0]);upload=home||"SZ6".equals(parts[0]);
+        journey="SZ10".equals(parts[0]);gallery=journey||"SZ9".equals(parts[0]);staged="SZ8".equals(parts[0]);home=staged||"SZ7".equals(parts[0]);upload=home||"SZ6".equals(parts[0]);
         if(parts.length!=5||(!parts[0].equals("SZ5")&&!upload&&!gallery)||!parts[1].matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||
            !parts[2].matches("[0-9]{1,5}")||!parts[3].matches("[a-zA-Z0-9_-]{43}")||!parts[4].matches("[a-zA-Z0-9_-]{43}"))throw new IOException("无效配对码");
         address=parts[1];port=Integer.parseInt(parts[2]);
@@ -63,7 +63,7 @@ final class Link implements Closeable {
         ssl.connect(new InetSocketAddress(address,port),7000);ssl.setSoTimeout(home?60000:12000);
         ssl.startHandshake();
         in=new DataInputStream(ssl.getInputStream());out=new DataOutputStream(ssl.getOutputStream());
-        return call((gallery?"ALBUM9 ":preparing?"PREP8 ":home?"HOME7 ":upload?"SEND6 ":"HELLO ")+token+" "+client);
+        return call((journey?"TRIP10 ":gallery?"ALBUM9 ":preparing?"PREP8 ":home?"HOME7 ":upload?"SEND6 ":"HELLO ")+token+" "+client);
     }
     String call(String message)throws IOException{
         return send(message,null,0);

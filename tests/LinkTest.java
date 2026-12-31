@@ -46,6 +46,25 @@ public class LinkTest{
   public static void main(String[] args)throws Exception{
     Scanner input=new Scanner(System.in);
     String code=input.nextLine();String[] fields=code.split("\\|");
+    if(code.startsWith("SZ10|")){
+      deny(code.replace("SZ10|","SZ9|"));
+      Link trip=new Link(code);
+      verify(trip.connect().contains("\"protocol\":10"));
+      String rows=trip.call("MOMENTS 0");
+      verify(rows.contains("\"reason\":5")&&rows.contains("\"group\":2")&&!rows.contains("abc123")&&!rows.contains("privatePhoto"));
+      verify(trip.call("EDIT 0 F 0 1").contains("\"ok\":true"));
+      verify(trip.call("EDIT 0 F 0 1").contains("\"ok\":true"));
+      verify(trip.call("EDIT 0 P 0 1").contains("\"ok\":true"));
+      System.out.println("favorite");
+      String rev=input.nextLine();
+      String delta=trip.call("CHANGES 0");
+      verify(delta.contains("\"f\":\"0\"")&&delta.contains("\"slot\":0"));
+      verify(trip.call("CHANGES "+rev).contains("\"items\":[]"));
+      verify(trip.call("EDIT 0 F 0 1").contains("\"ok\":false"));
+      verify(trip.call("EDIT 0 P 0 0").contains("\"ok\":false"));
+      try{trip.call("EDIT 1 F 0 1");throw new AssertionError("out of range");}catch(IOException expected){}
+      trip.connect();trip.call("CLOSE");trip.close();System.out.println("trip");return;
+    }
     if(code.startsWith("SZ9|")){
       deny(code.replace("SZ9|","SZ5|"));
       Link album=new Link(code);
@@ -54,7 +73,7 @@ public class LinkTest{
       verify(dates.contains("20240301123500:1:CR2")&&tiles.contains("YWJj"));
       verify(!(dates+tiles).contains("abc123")&&!(dates+tiles).contains("privatePhoto"));
       deny(code);
-      for(String cmd:new String[]{"M 0 review keep","TILES 1","DATES -1","P 0","TILES 0 extra"}){
+      for(String cmd:new String[]{"EDIT 0 F 0 1","MOMENTS 0","M 0 review keep","TILES 1","DATES -1","P 0","TILES 0 extra"}){
         try{album.call(cmd);throw new AssertionError("out of scope");}catch(IOException expected){}
         album.connect();
       }
@@ -63,6 +82,7 @@ public class LinkTest{
     }
     if(code.startsWith("SZ8|")){
       deny(code.replace("SZ8|","SZ9|"));
+      deny(code.replace("SZ8|","SZ10|"));
       Link home=new Link(code);verify(home.prepare().contains("pending"));home.disconnect();
       System.out.println("reserved");verify(input.nextLine().equals("confirm"));
       verify(home.connect().contains("\"protocol\":7"));

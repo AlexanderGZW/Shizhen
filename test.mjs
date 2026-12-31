@@ -180,3 +180,20 @@ travel[1].pinned = false;
 feature(trip.scenes);
 assert.deepEqual(travel.map(x => x.feature), automatic);
 console.log('PASS | favorite independence, representative replacement and release');
+
+for (const delta of [25, 26, 27]) {
+  const pair = [make(1, { pixels: [80, 80, 80] }), make(2, { pixels: Array(3).fill(80 + delta) })];
+  assert.equal(organize(pair).bursts.length, delta < 26 ? 1 : 0);
+}
+for (const first of [true, false]) {
+  const checked = make('complete', { verified: true, hash: 'a'.repeat(64) });
+  const partial = make('partial', { verified: false, noFace: true, hash: checked.hash, time: t + (first ? -1 : 1) });
+  const list = [checked, partial];
+  assert.equal(organize(list).bursts.length, 0);
+  assert.equal(status(checked), 'keep');
+  assert.equal(status(partial), 'review');
+  assert.equal(partial.feature, false);
+  assert.equal(exactCopies(list).count, 0);
+}
+console.log('PASS | burst thresholds and incomplete analysis safeguards');
+await import('./tests/albums.mjs');

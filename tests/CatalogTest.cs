@@ -50,7 +50,7 @@ namespace Shizhen {
       }
       using(db=new Catalog(dir,registry)){
         Assert(((string[])Op("next")).Length==2,"durable resume after rollback");
-        var job=Commit(new Catalog.Record{id="b",reuse=true,hash="A"},new Catalog.Record{id="c",hash="C",meta="{}",thumb="eHl6"});
+        var job=Commit(new Catalog.Record{id="b",reuse=true,hash="A"},new Catalog.Record{id="c",hash="C",meta="{\"faces\":[]}",thumb="eHl6"});
         Assert(job.cached==1&&job.done==3,"content reuse");
         Op("finish");
         Assert(db.Thumb("b").SequenceEqual(db.Thumb("a")),"shared thumbnail");
@@ -59,6 +59,16 @@ namespace Shizhen {
         Op("compact");
         var rows=(List<string[]>)Op("list","key","42","after","");
         Assert(rows.Count==3&&rows[1][4]=="keep","manual decision");
+        var compact=(Catalog.AlbumPage)Op("list","key","42","after","","compact","1");
+        Assert(compact.metadata.Count==2&&compact.rows.Count==3,"transfer shared metadata once");
+        for(int i=0;i<rows.Count;i++){
+          var restored=(string[])compact.rows[i].Clone();
+          restored[1]=compact.metadata[int.Parse(restored[1])];
+          Assert(restored.SequenceEqual(rows[i]),"page keeps individual fields");
+        }
+        var tail=(Catalog.AlbumPage)Op("list","key","*","after","b","compact","1");
+        Assert(tail.rows.Count==1&&tail.rows[0][1]=="0"&&tail.metadata.Single()==rows[2][1],"page-local metadata");
+        Console.WriteLine("PASS | compact album pages, mark isolation and cursor");
         Op("forget","key","42");
         Assert(!db.Cached("A")&&!db.Cached("C"),"orphan removal");
         db.Register(new[]{"d","e"}.Select(id=>new Entry{id=id,path="test/"+id,name=id}));

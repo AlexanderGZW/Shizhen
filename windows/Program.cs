@@ -108,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.6-r1  ·  本地智能选片";
+      Text="拾帧 0.9.6-r3  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -290,6 +290,13 @@ namespace Shizhen {
             try{
               object reply;
               switch(data["op"]){
+                case "list":{
+                  // Large galleries can require hundreds of pages. Keep JSON
+                  // serialization off the UI thread along with the query.
+                  string page=await Task.Run(()=>Json().Serialize(new{type="db",seq=seq,result=catalog.Request(data)}));
+                  if(!IsDisposed)core.PostWebMessageAsJson(page);
+                  return;
+                }
                 case "homeVerify":case "homeRecover":
                   if(homeStore.record==null||!homeStore.Exists)throw new IOException("尚未配对");
                   string dest=data["op"]=="homeRecover"?PickFolder.Open(Handle):null;

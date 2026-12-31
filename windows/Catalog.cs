@@ -287,6 +287,25 @@ namespace Shizhen {
         return result;
       }
     }
+    // Page-local references never outlive this SQLite result. Only the
+    // analysis JSON is shared, never source, eligibility or decision fields.
+    internal sealed class AlbumPage {
+      public readonly List<string[]> rows;
+      public readonly List<string> metadata=new List<string>();
+      public AlbumPage(List<string[]> chunk){
+        rows=chunk;
+        var indices=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var row in rows){
+          string value=row[1],index;
+          if(!indices.TryGetValue(value,out index)){
+            index=metadata.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            indices.Add(value,index);
+            metadata.Add(value);
+          }
+          row[1]=index;
+        }
+      }
+    }
     public object Request(Dictionary<string,string> m){
       lock(this){
         var js=Json();var job=Current();
@@ -301,7 +320,9 @@ namespace Shizhen {
             Transaction(()=>{Put("legacy","done");Sweep();});break;
           case "list":
             const string select="SELECT s.data,a.meta,p.album,p.title,p.mark,coalesce(t.f,0),coalesce(t.fv,0),coalesce(t.p,0),coalesce(t.pv,0),a.quality FROM photos p JOIN sources s ON s.id=p.id JOIN analysis a ON a.token=p.token LEFT JOIN story t ON t.id=p.id WHERE p.id>? ";
-            return m["key"]=="*"?Query(select+"ORDER BY p.id LIMIT 384",m["after"]):Query(select+"AND p.album=? ORDER BY p.id LIMIT 384",m["after"],m["key"]);
+            var chunk=m["key"]=="*"?Query(select+"ORDER BY p.id LIMIT 384",m["after"]):Query(select+"AND p.album=? ORDER BY p.id LIMIT 384",m["after"],m["key"]);
+            if(m.ContainsKey("compact")&&m["compact"]=="1")return new AlbumPage(chunk);
+            return chunk;
           case "storyEdit":
             return StoryEdit(m["id"],m["field"],m["value"],long.Parse(m["rev"]),m["members"].Split(','));
           case "markOf":return MarkOf(m["id"]);

@@ -95,7 +95,8 @@ let columns = +localStorage.columns || 4,
   timer,
   watcher;
 const sleep = (ms) => new Promise((y) => setTimeout(y, ms));
-const lookup = (id) => rows.find((p) => p.id === id);
+const byId = new Map();
+const lookup = (id) => byId.get(id);
 const titleOf = (key) =>
   key === 'demo'
     ? '山野漫游'
@@ -128,6 +129,8 @@ async function switchAlbum(key) {
   try {
     if (key !== 'demo') content.innerHTML = '<div class="empty">正在读取相册索引…</div>';
     rows = key === 'demo' ? examples.slice() : await loadAlbum(key);
+    byId.clear();
+    for (const p of rows) byId.set(p.id, p);
   } finally {
     loading = false;
   }
@@ -368,9 +371,9 @@ function card(p, story = false) {
   </article>`;
 }
 function applyStory(change) {
-  const affected = new Set(change.members);
-  for (const p of rows) {
-    if (!affected.has(p.id)) continue;
+  for (const id of change.members) {
+    const p = lookup(id);
+    if (!p) continue;
     if (change.field === 'F' && change.rev >= p.fv) {
       p.favorite = change.value === '1';
       p.fv = change.rev;
@@ -379,7 +382,7 @@ function applyStory(change) {
       p.pv = change.rev;
     }
   }
-  feature(scenes, limit, density);
+  if (change.field === 'P') feature(scenes, limit, density);
   render();
   refreshMarks();
 }
@@ -452,6 +455,9 @@ function show(p, compare = false, preserve = false) {
 }
 function closeViewer() {
   focus = null;
+  queue = [];
+  pair = [];
+  drag = null;
   viewer.hidden = true;
   viewer.innerHTML = '';
   mode = '';
@@ -527,23 +533,26 @@ function drawViewer() {
     <div class="markbar"><span id="selection"></span><div id="markrow"></div>
     <div class="tools">${canFind() ? sq('find', 'Search', '查找照片 (Ctrl+F)') : ''}${sq('undo', 'Undo2', '撤销上次标记 (Ctrl+Z)')}${btn('restore', '恢复初筛', 'RotateCcw', 'link')}</div></div>
     <div id="film"></div>`;
-  viewer.querySelectorAll('.full').forEach((img) => {
-    const q = lookup(img.closest('.pane').dataset.pane);
-    img.onerror = () => {
-      img.onerror = null;
-      img.parentElement?.querySelector('.decoding')?.remove();
-      img.src = tag(q);
-      img
-        .closest('.pane')
-        .insertAdjacentHTML('beforeend', '<span class="preview">原图不可用 · 已显示缓存缩略图</span>');
-    };
-    img.onload = () => {
-      img.parentElement?.querySelector('.decoding')?.remove();
-      if (q === focus && $('face')?.querySelector('img')) $('face').querySelector('img').src = img.src;
-    };
-  });
+  viewer.querySelectorAll('.pane').forEach(bindOriginal);
   sync();
   refreshMarks();
+}
+function bindOriginal(el) {
+  const img = el.querySelector('.full');
+  if (!img) return;
+  const q = lookup(el.dataset.pane);
+  img.onerror = () => {
+    if (!el.isConnected) return;
+    img.onerror = null;
+    img.parentElement?.querySelector('.decoding')?.remove();
+    img.src = tag(q);
+    el.insertAdjacentHTML('beforeend', '<span class="preview">原图不可用 · 已显示缓存缩略图</span>');
+  };
+  img.onload = () => {
+    if (!el.isConnected) return;
+    img.parentElement?.querySelector('.decoding')?.remove();
+    if (q === focus && $('face')?.querySelector('img')) $('face').querySelector('img').src = img.src;
+  };
 }
 function refreshMarks() {
   const p = focus;
@@ -566,17 +575,19 @@ function moveTo(p) {
   if (!p || p === focus) return;
   if (mode === 'one') show(p, false, true);
   else {
+    const slot = pair.indexOf(focus);
+    focus = p;
+    position = queue.indexOf(p);
     if (!pair.includes(p)) {
-      pair[pair.indexOf(focus)] = p;
-      focus = p;
-      position = queue.indexOf(p);
-      drawViewer();
-    } else {
-      focus = p;
-      position = queue.indexOf(p);
-      refreshMarks();
-      viewer.querySelector('.viewhead small').textContent = position + 1 + ' / ' + queue.length;
+      // Keep the other pane mounted, including any in-flight RAW decode.
+      pair[slot] = p;
+      const workspace = viewer.querySelector('.dual');
+      workspace.children[slot].outerHTML = pane(p);
+      bindOriginal(workspace.children[slot]);
+      sync();
     }
+    refreshMarks();
+    viewer.querySelector('.viewhead small').textContent = position + 1 + ' / ' + queue.length;
   }
 }
 function next(step) {
@@ -1005,7 +1016,7 @@ function homePanel() {
   const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.6-r1 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.6-r2 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
       home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
@@ -1140,7 +1151,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.9.6-r1，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.9.6-r2，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1429,7 +1440,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r1</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r3</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }

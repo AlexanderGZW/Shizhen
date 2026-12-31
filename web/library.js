@@ -24,7 +24,10 @@ function pack(a) {
   return a ? btoa(String.fromCharCode(...new Uint8Array(a))) : null;
 }
 function unpack(s, T) {
-  return s ? T.from(atob(s), (c) => c.charCodeAt(0)) : null;
+  if (!s) return null;
+  const raw = atob(s), bytes = new T(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
 }
 export function encode(p) {
   if (p.reuse) return { id: p.id, hash: p.hash, reuse: true };
@@ -71,9 +74,14 @@ export function encode(p) {
 export async function loadAlbum(key) {
   let list = [],
     after = '';
+  // Only vectors are immutable. Parse independent faces, dates and flags
+  // for each file, even if the catalog stores a single analysis for them.
+  const vectors = new Map();
   for (;;) {
-    const chunk = await db('list', { key, after });
-    for (const [src, meta, album, albumTitle, mark, f, fv, pin, pv, quality] of chunk) {
+    const page = await db('list', { key, after, compact: '1' });
+    const chunk = page.rows ?? page;
+    for (const [src, ref, album, albumTitle, mark, f, fv, pin, pv, quality] of chunk) {
+      const meta = page.metadata ? page.metadata[ref] : ref;
       const p = { ...JSON.parse(meta), ...JSON.parse(src), album, albumTitle, mark, favorite: +f === 1, fv: +fv || 0, pinned: +pin === 1, pv: +pv || 0 };
       p.needsCheck = quality === '-1';
       p.verified = quality === '2';
@@ -83,10 +91,17 @@ export async function loadAlbum(key) {
         p.faces = [];
         p.emb = p.pixels = p.hash = null;
         p.blink = p.blur = false;
+      } else {
+        let cached = vectors.get(meta);
+        if (!cached) {
+          cached = { emb: unpack(p.emb, Int8Array), pixels: unpack(p.pixels, Uint8Array) };
+          if (vectors.size >= 384) vectors.clear();
+          vectors.set(meta, cached);
+        }
+        p.emb = cached.emb;
+        p.pixels = cached.pixels;
       }
       if (!p.exif) p.time = p.modified || 0;
-      p.emb = unpack(p.emb, Int8Array);
-      p.pixels = unpack(p.pixels, Uint8Array);
       list.push(p);
       after = p.id;
     }

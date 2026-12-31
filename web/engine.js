@@ -386,7 +386,7 @@ function clock(p, now) {
   p.uncertain = p.clock === '修改时间';
 }
 function near(a, b) {
-  return similar(a.emb, b.emb) > 0.76 && diff(a.pixels, b.pixels) < 35;
+  return diff(a.pixels, b.pixels) < 35 && similar(a.emb, b.emb) > 0.76;
 }
 function splitScene(g, p, mode) {
   const prev = g.at(-1),
@@ -496,6 +496,7 @@ function quality(p) {
   else if (p.lowRes) p.reasons.push('分辨率较低');
   if (p.noFace) p.reasons.push('人脸模型未运行');
   if (p.noScene) p.reasons.push('场景模型未运行');
+  if (p.verified === false && !p.reasons.length) p.reasons.push('原片分析未完成');
   if (p.reasons.length) p.auto = 'review';
   p.score = Math.round(
     48 +
@@ -509,10 +510,18 @@ function quality(p) {
       (p.extreme ? 20 : 0),
   );
 }
+function comparable(p) {
+  // Example photos have no catalog quality. A partial catalog analysis,
+  // even one with a known digest, must not cause automatic rejection.
+  return !p.fail && !p.preview && !p.needsCheck && p.verified !== false;
+}
 function twinOf(p, q) {
-  if (q.fail || q.preview || p.day !== q.day || km(q.loc, p.loc) > 0.2) return false;
-  const delta = diff(p.pixels, q.pixels),
-    sim = similar(p.emb, q.emb);
+  if (!comparable(q) || p.day !== q.day || km(q.loc, p.loc) > 0.2) return false;
+  const delta = diff(p.pixels, q.pixels);
+  // All match rules below require a smaller difference. Avoid computing
+  // a 1024-component similarity for clearly different pictures.
+  if (delta >= 26) return false;
+  const sim = similar(p.emb, q.emb);
   if (p.uncertain || q.uncertain) return sim > 0.955 && delta < 6;
   if (p.clock === '文件名推测' || q.clock === '文件名推测') return sim > 0.87 && delta < 18;
   return (sim > 0.8 && delta < 26) || (sim > 0.68 && delta < 12) || (sim > 0.48 && delta < 4);
@@ -588,7 +597,7 @@ export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   for (let i = 0; i < rows.length; i++) {
     const p = rows[i];
     appendScene(scenes, p, mode);
-    if (p.fail || p.preview) continue;
+    if (!comparable(p)) continue;
     let twin = p.hash && exact.get(p.hash);
     if (p.hash && !twin) exact.set(p.hash, p);
     if (!twin) twin = visualTwin(p, visual);

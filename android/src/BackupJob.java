@@ -81,8 +81,21 @@ public final class BackupJob extends JobService {
         @Override public void onReceive(Context c,Intent i){stop(c,false);}
     }
     static synchronized void manual(Context c){
-        if(!enabled(c)||prefs(c).getBoolean("paused",false))return;
-        if(Build.VERSION.SDK_INT>=34&&active.isEmpty()&&power(c)&&wireless(c)!=null&&plan(c,MANUAL))return;
+        SharedPreferences p=prefs(c);
+        if(!enabled(c)||p.getBoolean("paused",false))return;
+        if(!active.isEmpty()){
+            // A running scan already satisfies a repeated tap. Keep one follow-up
+            // only when the operator explicitly requested a different operation.
+            if(BackupPolicy.shouldFollowUp(p.getBoolean("audit",false),p.getBoolean("repair",false)))
+                p.edit().putBoolean("requested",true).apply();
+            return;
+        }
+        JobScheduler js=c.getSystemService(JobScheduler.class);
+        if(js.getPendingJob(MANUAL)!=null)return;
+        if(Build.VERSION.SDK_INT>=34&&power(c)&&wireless(c)!=null&&plan(c,MANUAL)){
+            js.cancel(ONCE);
+            return;
+        }
         now(c);
     }
     private void announce(JobParameters job,String line){
@@ -97,7 +110,8 @@ public final class BackupJob extends JobService {
             .addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"暂停备份",pause).build()).build();
         setNotification(job,MANUAL,notification,JOB_END_NOTIFICATION_POLICY_REMOVE);
     }
-    static boolean plan(Context c,int id){
+    static boolean plan(Context c,int id){return plan(c,id,0);}
+    static boolean plan(Context c,int id,long delay){
         try{
             JobScheduler js=c.getSystemService(JobScheduler.class);
             JobInfo.Builder b=new JobInfo.Builder(id,new ComponentName(c,BackupJob.class));
@@ -107,7 +121,7 @@ public final class BackupJob extends JobService {
             b.setRequiresBatteryNotLow(prefs(c).getBoolean("protect",true));
             if(id==MANUAL&&Build.VERSION.SDK_INT>=34)b.setUserInitiated(true);
             else if(id==PERIOD)b.setPeriodic(15*60000L).setPersisted(true);
-            else b.setBackoffCriteria(60000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).setMinimumLatency(prefs(c).getBoolean("delay",false)?12000:0);
+            else b.setBackoffCriteria(60000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).setMinimumLatency(delay);
             return js.schedule(b.build())==JobScheduler.RESULT_SUCCESS;
         }catch(Exception e){return false;}
     }
@@ -119,6 +133,9 @@ public final class BackupJob extends JobService {
     static synchronized void now(Context c){
         if(!enabled(c)||prefs(c).getBoolean("paused",false))return;
         if(!active.isEmpty()){prefs(c).edit().putBoolean("requested",true).apply();return;}
+        JobScheduler js=c.getSystemService(JobScheduler.class);
+        JobInfo pending=js.getPendingJob(ONCE);
+        if(js.getPendingJob(MANUAL)!=null||pending!=null&&pending.getMinLatencyMillis()==0)return;
         if(!plan(c,ONCE))prefs(c).edit().putString("status","系统未能安排单次任务，将随周期检查").apply();
     }
     static synchronized void watch(Context context){
@@ -127,7 +144,9 @@ public final class BackupJob extends JobService {
         watcher=new ConnectivityManager.NetworkCallback(){
             boolean first=wireless(c)!=null;
             @Override public void onAvailable(Network network){
-                if(!first)new Handler(Looper.getMainLooper()).postDelayed(()->now(c),3500);first=false;
+                if(!first)new Handler(Looper.getMainLooper()).postDelayed(()->{
+                    synchronized(BackupJob.class){if(watcher==this&&active.isEmpty())now(c);}
+                },3500);first=false;
             }
             @Override public void onLost(Network n){first=false;}
         };
@@ -137,7 +156,7 @@ public final class BackupJob extends JobService {
     }
     static synchronized void stop(Context c,boolean forget){
         SharedPreferences p=prefs(c);
-        p.edit().putBoolean("paused",true).putString("status","已暂停").commit();
+        p.edit().putBoolean("paused",true).putString("status","已暂停").remove("requested").remove("interruptions").remove("nextDelay").commit();
         for(Run r:active.values())r.cancel();
         active.clear();
         JobScheduler js=c.getSystemService(JobScheduler.class);js.cancel(PERIOD);js.cancel(ONCE);js.cancel(MANUAL);
@@ -161,10 +180,11 @@ public final class BackupJob extends JobService {
     @Override public boolean onStartJob(JobParameters params){
         synchronized(BackupJob.class){
             if(!enabled(this)||prefs(this).getBoolean("paused",false))return false;
-            if(!active.isEmpty()){
-                if(params.getJobId()==MANUAL)prefs(this).edit().putBoolean("requested",true).apply();
-                return false;
-            }
+            if(!active.isEmpty())return false;
+            JobScheduler js=getSystemService(JobScheduler.class);
+            if(params.getJobId()!=MANUAL&&js.getPendingJob(MANUAL)!=null)return false;
+            if(params.getJobId()!=ONCE)js.cancel(ONCE);
+            prefs(this).edit().remove("requested").remove("nextDelay").apply();
             if(params.getJobId()==MANUAL)announce(params,"正在核对目录");
             watch(this);
             Run r=new Run(this,params);active.put(params.getJobId(),r);
@@ -174,11 +194,19 @@ public final class BackupJob extends JobService {
                     synchronized(BackupJob.class){
                         if(active.get(params.getJobId())!=r)return;
                         active.remove(params.getJobId());
-                        jobFinished(params,retry&&params.getJobId()==ONCE);
-                        if(r.more||prefs(this).getBoolean("requested",false)){
-                            prefs(this).edit().remove("requested").putBoolean("delay",r.more).apply();
-                            now(this);prefs(this).edit().remove("delay").apply();
+                        jobFinished(params,false);
+                        // A periodic job or a user-initiated job cannot reliably
+                        // schedule an immediate network retry via jobFinished.
+                        SharedPreferences p=prefs(this);
+                        if(!enabled(this)||p.getBoolean("paused",false))return;
+                        int failures=BackupPolicy.interruptions(p.getInt("interruptions",0),retry);
+                        long delay=BackupPolicy.delay(p.getBoolean("requested",false),r.more,failures);
+                        SharedPreferences.Editor edit=p.edit().remove("requested").putInt("interruptions",failures);
+                        if(delay!=BackupPolicy.NONE){
+                            if(plan(this,ONCE,delay))edit.putLong("nextDelay",delay);
+                            else edit.putString("status","系统未能安排重试，将随周期检查");
                         }
+                        edit.apply();
                     }
                 });
             });
@@ -188,7 +216,12 @@ public final class BackupJob extends JobService {
     @Override public boolean onStopJob(JobParameters params){
         synchronized(BackupJob.class){
             Run r=active.remove(params.getJobId());
-            if(r!=null){r.status("系统暂停 · 下次自动续传");r.cancel();}
+            if(r!=null){
+                r.status("系统暂停 · 下次自动续传");
+                if(Build.VERSION.SDK_INT>=31)r.event("系统暂停，原因码 "+params.getStopReason());
+                else r.event("系统暂停");
+                r.cancel();
+            }
             return r!=null&&params.getJobId()!=MANUAL;
         }
     }
@@ -246,8 +279,23 @@ public final class BackupJob extends JobService {
             return hi.optBoolean("audit",false);
         }
         String time(){return new SimpleDateFormat("MM-dd HH:mm",Locale.CHINA).format(new Date());}
+        // Keep only short local categories. Never pass file names, SSIDs,
+        // addresses, server messages or exception text into the event trail.
+        void event(String category){
+            synchronized(BackupJob.class){
+                if(cancelled||!enabled(c))return;
+                String[] lines=p.getString("events","").split("\n");
+                StringBuilder history=new StringBuilder(time()).append("  ").append(category);
+                for(int i=0;i<Math.min(4,lines.length);i++)if(!lines[i].isEmpty())history.append('\n').append(lines[i]);
+                p.edit().putString("events",history.toString()).apply();
+            }
+        }
+        boolean unavailable(String category,String message,boolean retry){
+            event(category);status(message);return retry;
+        }
         void stats(Ledger l){
-            int ok=l.count("state='ok'"),missing=l.count("state='missing'"),errors=l.count("state IN ('retry','error')");
+            int ok=l.count("state='ok'"),missing=l.count("state='missing'"),
+                errors=l.count("(state IN ('retry','error') OR (state IN ('audit','probe') AND attempts>0))");
             int total=l.count("1");
             String summary="已确认 "+ok+" / "+total+" 张   ·   待传或核对 "+(total-ok-errors-missing)+" 张\n副本缺失或变更 "+missing+" 张   ·   异常 "+errors+" 张";
             if(l.ignored>0||l.recent>0)summary+="\n忽略 "+l.ignored+" 项   ·   等待写入稳定 "+l.recent+" 项";
@@ -260,33 +308,38 @@ public final class BackupJob extends JobService {
             try{
                 trusted=p.getBoolean("trusted",false);
                 ssid=p.getString("ssid","");net=wireless(c);
-                if(!trusted&&(!precise(c)||!background(c))){status("需要精确位置和后台位置权限以核对 Wi-Fi");return false;}
-                if(net==null||!trusted&&(ssid.isEmpty()||!ssid.equals(wifi(c)))){status("等待指定 Wi-Fi · 请检查网络和系统位置开关");return false;}
-                if(Build.VERSION.SDK_INT>=28&&!net.equals(job.getNetwork())){status("等待 Wi-Fi 路由");return true;}
+                if(!trusted&&(!precise(c)||!background(c)))return unavailable("位置授权不足","需要精确位置和后台位置权限以核对 Wi-Fi",false);
+                if(net==null)return unavailable("Wi-Fi 不可用","等待 Wi-Fi · 请检查网络和 VPN 设置",true);
+                if(!trusted&&(ssid.isEmpty()||!ssid.equals(wifi(c))))return unavailable("指定网络不匹配","等待指定 Wi-Fi · 请检查网络和系统位置开关",false);
+                if(Build.VERSION.SDK_INT>=28&&!net.equals(job.getNetwork()))return unavailable("路由尚未就绪","等待 Wi-Fi 路由",true);
                 guard();
-                try{link=unlock(p.getString("secret",""));}catch(Exception e){status("无法读取配对信息，请重新配对");return false;}
+                try{link=unlock(p.getString("secret",""));}catch(Exception e){return unavailable("配对信息失效","无法读取配对信息，请重新配对",false);}
                 Uri tree=Uri.parse(p.getString("tree",""));
                 status("正在检查相机目录");
                 try(Ledger l=new Ledger(c,Base64.getEncoder().encodeToString(link.pin))){
                     long continuation=p.getLong("continuation",0);
-                    if(continuation!=0&&!p.getBoolean("audit",false)&&!p.getBoolean("repair",false)){
+                    boolean auditing=p.getBoolean("audit",false),repair=p.getBoolean("repair",false);
+                    if(continuation!=0&&!auditing&&!repair){
                         l.generation=continuation;
-                        if(l.count("1")==0)l.scan(tree,this::guard);
+                        if(l.count("1")==0)l.scan(tree,this::guard,false);
                     }
-                    else l.scan(tree,this::guard);
+                    else l.scan(tree,this::guard,auditing);
                     guard();
-                    if(p.getBoolean("audit",false)){
-                        l.exec("UPDATE tasks SET state='audit',retry=0 WHERE seen=? AND state IN ('ok','missing','probe')",l.generation);
+                    if(auditing){
+                        l.exec(Ledger.AUDIT,l.generation);
                         p.edit().remove("audit").putBoolean("checking",true).commit();
                     }
-                    if(p.getBoolean("repair",false)){
-                        l.exec(Ledger.REPAIR);
+                    if(repair){
+                        l.exec(Ledger.REPAIR,l.generation);
                         p.edit().remove("repair").commit();
                     }
-                    if(continuation==0)p.edit().putString("lastScan",time()).apply();
+                    if(continuation!=l.generation)p.edit().putString("lastScan",time()).apply();
                     stats(l);
                     try{
-                        int due=l.count("state IN ('pending','retry','sending','audit','probe') AND retry<="+System.currentTimeMillis());
+                        // A manual audit must never upload an unrelated queued photo.
+                        boolean checking=auditing&&!repair;
+                        String states=checking?"('audit','probe')":"('pending','retry','sending','audit','probe')";
+                        int due=l.count("state IN "+states+" AND retry<="+System.currentTimeMillis());
                         if(due==0){
                             if(l.recent>0)more=true;
                             status(l.count("state<>'ok'")>0?"有未完成项，请查看详情":l.recent>0?"等待新照片写入稳定":"检查完成 · 无新增");
@@ -299,7 +352,7 @@ public final class BackupJob extends JobService {
                         byte[] buffer=new byte[SendPhotos.CHUNK];
                         while(true){
                             guard();
-                            try(Cursor cur=l.next()){
+                            try(Cursor cur=l.next(checking)){
                                 if(!cur.moveToFirst())break;
                                 do{
                                     guard();
@@ -307,7 +360,7 @@ public final class BackupJob extends JobService {
                                     String uri=cur.getString(0),state=cur.getString(4);
                                     SendPhotos.Item it=new SendPhotos.Item();
                                     it.uri=Uri.parse(uri);it.name=cur.getString(1);it.size=cur.getLong(2);it.modified=cur.getLong(3);
-                                    boolean verify=state.equals("audit")||state.equals("probe");
+                                    boolean verify=BackupPolicy.verifyOnly(state);
                                     status((verify?"核对副本  ":"正在备份  ")+(sender.index+1)+" / "+due);
                                     sender.index++;
                                     try{
@@ -316,7 +369,7 @@ public final class BackupJob extends JobService {
                                             sender.fingerprint(it,buffer);
                                             String result=new JSONObject(link.call("CHECK "+it.hash+" "+it.size)).getString("status");
                                             if(result.equals("missing")){
-                                                l.exec("UPDATE tasks SET state='missing',reason='电脑副本缺失或内容已变化',updated=? WHERE uri=?",System.currentTimeMillis(),uri);
+                                                l.exec("UPDATE tasks SET state='missing',reason='电脑副本缺失或内容已变化',attempts=0,retry=0,updated=? WHERE uri=?",System.currentTimeMillis(),uri);
                                                 continue;
                                             }
                                             if(!result.equals("verified"))throw new IOException();
@@ -333,17 +386,19 @@ public final class BackupJob extends JobService {
                                         String why=e.getMessage();
                                         boolean disk=why.contains("空间")||why.contains("写入")||why.contains("上限");
                                         boolean temporary=disk||why.contains("读取")||why.contains("改变")||why.contains("校验");
-                                        l.error(it,why,temporary);
-                                        if(disk){status(why+" · 已停止本批");return false;}
+                                        sender.errors++;
+                                        l.error(it,state,why,temporary);
+                                        if(disk)return unavailable("电脑存储或接收受限",why+" · 已停止本批",false);
                                     }
                                 }while(cur.moveToNext());
                             }
                             if(more)break;
                         }
-                        link.call("DONE");
+                        if(!"done".equals(new JSONObject(link.call("DONE")).getString("status")))throw new IOException();
                         if(!more&&audit&&p.getBoolean("checking",false)&&l.count("state IN ('audit','probe','retry','error')")==0)
                             p.edit().putString("lastAudit",time()).remove("checking").apply();
                         status(more?"本批进度已保存，等待续传":"本轮完成 · "+sender.summary());
+                        if(sender.errors>0)event("文件处理失败 "+sender.errors+" 张");
                         if(l.recent>0)more=true;
                         return false;
                     }finally{
@@ -354,12 +409,14 @@ public final class BackupJob extends JobService {
                         }
                     }
                 }
-            }catch(Halt e){status(more?"已暂停 · 等待下次自动续传":"网络或电量条件变化 · 等待恢复");return false;}
-            catch(FileNotFoundException|SecurityException e){status("无法访问目录或权限失效，请检查授权");return false;}
-            catch(javax.net.ssl.SSLHandshakeException e){status("电脑证书验证失败，请核对时间和配对");return false;}
-            catch(android.database.SQLException e){status("手机备份记录写入失败，请检查可用空间");return false;}
-            catch(EOFException e){status("连接被关闭，请确认电脑仍已配对");return true;}
-            catch(Exception e){status("电脑离线或连接中断 · 稍后自动重试");return true;}
+            }catch(Halt e){return unavailable(more?"已保存批次进度":"运行条件变化",more?"已暂停 · 等待下次自动续传":"网络或电量条件变化 · 等待恢复",!more);}
+            catch(FileNotFoundException|SecurityException e){return unavailable("目录不可访问","无法访问目录或权限失效，请检查授权",false);}
+            catch(javax.net.ssl.SSLHandshakeException e){return unavailable("证书验证失败","电脑证书验证失败，请核对时间和配对",false);}
+            catch(android.database.SQLException e){return unavailable("本地记录异常","手机备份记录写入失败，请检查可用空间",false);}
+            catch(EOFException e){return unavailable("连接关闭","连接被关闭，请确认电脑仍已配对",true);}
+            catch(java.net.SocketTimeoutException e){return unavailable("连接超时","电脑响应超时 · 稍后自动重试",true);}
+            catch(IOException e){return unavailable("电脑离线或网络中断","电脑离线或连接中断 · 稍后自动重试",true);}
+            catch(Exception e){return unavailable("未知异常","任务未完成，请检查版本与本机诊断",false);}
             finally{if(link!=null)link.close();}
         }
     }

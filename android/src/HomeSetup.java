@@ -120,13 +120,27 @@ final class HomeSetup {
         if(tree!=null)btn("确认并开启自动备份",true,this::enable);
     }
     void diagnostics(){
-        String diagnostic="拾帧 0.8 · Android API "+Build.VERSION.SDK_INT+
-            "\n周期任务  "+(ui.getSystemService(android.app.job.JobScheduler.class).getPendingJob(BackupJob.PERIOD)==null?"未安排":"已安排")+
+        android.app.job.JobScheduler jobs=ui.getSystemService(android.app.job.JobScheduler.class);
+        boolean treeGranted=false;
+        for(UriPermission grant:ui.getContentResolver().getPersistedUriPermissions()){
+            if(grant.isReadPermission()&&grant.getUri().toString().equals(p.getString("tree","")))treeGranted=true;
+        }
+        boolean trusted=p.getBoolean("trusted",false);
+        String location=trusted?"无需位置权限":BackupJob.precise(ui)&&BackupJob.background(ui)?"位置已授权":"请检查精确及后台位置权限";
+        long delay=p.getLong("nextDelay",0);
+        String once=jobs.getPendingJob(BackupJob.MANUAL)!=null?"手动检查已安排":
+            jobs.getPendingJob(BackupJob.ONCE)==null?"无":delay>0?"已安排，最短延时 "+delay/1000+" 秒":"已安排";
+        String diagnostic="拾帧 0.9.6 · Android API "+Build.VERSION.SDK_INT+
+            "\n周期任务  "+(jobs.getPendingJob(BackupJob.PERIOD)==null?"未安排":"已安排")+
+            "\n单次任务  "+once+
             "\nWi-Fi  "+(BackupJob.wireless(ui)==null?"不可用":"已连接")+
             "\n电量条件  "+(BackupJob.power(ui)?"满足":"等待")+
-            "\n模式  "+(p.getBoolean("trusted",false)?"可信电脑":"指定网络")+
+            "\n模式  "+(trusted?"可信电脑":"指定网络")+" · "+location+
+            "\n目录读取授权  "+(treeGranted?"已保留":"未找到，请检查授权")+
+            "\n连续中断  "+p.getInt("interruptions",0)+" 次"+(p.getInt("interruptions",0)>=BackupPolicy.MAX_INTERRUPTS?" · 等待周期任务":"")+
             "\n"+p.getString("status","")+"\n"+p.getString("summary","")+
-            "\n上次保存  "+p.getString("lastSaved","—")+"\n上次核对  "+p.getString("lastAudit","—");
+            "\n上次保存  "+p.getString("lastSaved","—")+"\n上次核对  "+p.getString("lastAudit","—")+
+            "\n\n最近事件\n"+p.getString("events","暂无记录");
         new AlertDialog.Builder(ui).setTitle("本机诊断 · 无文件名和地址").setMessage(diagnostic)
             .setPositiveButton("复制",(d,w)->{
                 ui.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("拾帧诊断",diagnostic));

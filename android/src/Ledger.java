@@ -15,9 +15,14 @@ final class Ledger implements AutoCloseable {
     static final String CREATE="CREATE TABLE IF NOT EXISTS tasks(uri TEXT PRIMARY KEY,name TEXT,bytes INTEGER,stamp INTEGER,seen INTEGER,state TEXT DEFAULT 'pending',digest TEXT,actual INTEGER,updated INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry INTEGER DEFAULT 0,reason TEXT DEFAULT '',offset INTEGER DEFAULT 0)";
     static final String ADD="INSERT OR IGNORE INTO tasks(uri,name,bytes,stamp,seen) VALUES(?,?,?,?,?)";
     static final String REFRESH="UPDATE tasks SET seen=?,name=? WHERE uri=?";
+    // A changed timestamp during CHECK must not turn verification into an upload.
+    static final String CHANGED="UPDATE tasks SET bytes=?,stamp=?,state=CASE WHEN state IN ('audit','probe','missing') THEN state WHEN ?=1 AND state='ok' THEN 'audit' ELSE 'pending' END,attempts=0,retry=0,digest=NULL,offset=0,reason='' WHERE uri=? AND (bytes<>? OR stamp<>?)";
     static final String NEXT="SELECT uri,name,bytes,stamp,state,digest,actual FROM tasks WHERE seen=? AND state IN ('pending','retry','sending','audit','probe') AND retry<=? ORDER BY updated,rowid LIMIT 64";
+    static final String NEXT_CHECK="SELECT uri,name,bytes,stamp,state,digest,actual FROM tasks WHERE seen=? AND state IN ('audit','probe') AND retry<=? ORDER BY updated,rowid LIMIT 64";
     static final String OK="UPDATE tasks SET state='ok',digest=?,actual=?,updated=?,reason='',attempts=0,retry=0,offset=0 WHERE uri=?";
-    static final String REPAIR="UPDATE tasks SET state='pending',retry=0,attempts=0 WHERE state IN ('missing','error','retry')";
+    static final String REPAIR="UPDATE tasks SET state='pending',retry=0,attempts=0,reason='' WHERE seen=? AND state IN ('missing','error','retry')";
+    static final String AUDIT="UPDATE tasks SET state='audit',retry=0,attempts=0,reason='' WHERE seen=? AND state IN ('ok','missing','probe','audit')";
+    static final String FAIL="UPDATE tasks SET attempts=attempts+1,state=?,reason=?,updated=?,retry=?+MIN(21600000,60000*(1 << MIN(attempts,9))) WHERE uri=?";
     final SQLiteDatabase db;
     final Context app;
     long generation;
@@ -45,7 +50,7 @@ final class Ledger implements AutoCloseable {
         }finally{db.endTransaction();}
     }
     void exec(String sql,Object...args){db.execSQL(sql,args);}
-    void scan(Uri tree,Runnable guard)throws Exception{
+    void scan(Uri tree,Runnable guard,boolean auditing)throws Exception{
         generation=System.currentTimeMillis();
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
         String[] projection={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE};
@@ -65,7 +70,7 @@ final class Ledger implements AutoCloseable {
                     String uri=DocumentsContract.buildDocumentUriUsingTree(tree,cur.getString(3)).toString();
                     exec(ADD,uri,name,size,stamp,generation);
                     exec(REFRESH,generation,name,uri);
-                    exec("UPDATE tasks SET bytes=?,stamp=?,state='pending',attempts=0,retry=0,digest=NULL,offset=0,reason='' WHERE uri=? AND (bytes<>? OR stamp<>?)",size,stamp,uri,size,stamp);
+                    exec(CHANGED,size,stamp,auditing?1:0,uri,size,stamp);
                 }
                 // A daily content probe covers unreliable providers. An explicit audit
                 // also rehashes files with apparently unchanged metadata.
@@ -79,16 +84,15 @@ final class Ledger implements AutoCloseable {
             cur.moveToFirst();return cur.getInt(0);
         }
     }
-    Cursor next(){return db.rawQuery(NEXT,new String[]{""+generation,""+System.currentTimeMillis()});}
+    Cursor next(boolean checking){return db.rawQuery(checking?NEXT_CHECK:NEXT,new String[]{""+generation,""+System.currentTimeMillis()});}
     void complete(SendPhotos.Item it){exec(OK,it.hash,it.size,System.currentTimeMillis(),it.uri.toString());}
-    void error(SendPhotos.Item it,String why,boolean temporary){
+    void error(SendPhotos.Item it,String state,String why,boolean temporary){
         long t=System.currentTimeMillis();
-        exec("UPDATE tasks SET attempts=attempts+1,state=?,reason=?,updated=?,retry=?+MIN(21600000,60000*(1 << MIN(attempts,9))) WHERE uri=?",
-            temporary?"retry":"error",why,t,t,it.uri.toString());
+        exec(FAIL,BackupPolicy.afterFailure(state,temporary),why,t,t,it.uri.toString());
     }
     String failures(){
         StringBuilder result=new StringBuilder();
-        try(Cursor cur=db.rawQuery("SELECT name,reason FROM tasks WHERE seen=? AND state IN ('error','retry','missing') ORDER BY updated DESC LIMIT 5",new String[]{""+generation})){
+        try(Cursor cur=db.rawQuery("SELECT name,reason FROM tasks WHERE seen=? AND (state IN ('error','retry','missing') OR (state IN ('audit','probe') AND attempts>0)) ORDER BY updated DESC LIMIT 5",new String[]{""+generation})){
             while(cur.moveToNext())result.append("\n").append(cur.getString(0)).append(" · ").append(cur.getString(1));
         }
         return result.toString();

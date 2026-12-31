@@ -70,13 +70,12 @@ static class Decoder {
     var opts=new MagickReadSettings{Format=jpeg?MagickFormat.Jpeg:raw?MagickFormat.Dng:MagickFormat.Heic,FrameCount=1};
     if(raw&&!jpeg)opts.SetDefines(new DngReadDefines{UseCameraWhiteBalance=true,ReadThumbnails=preview,MaxRawMemory=1536});
     using(var img=new MagickImage()){
-      bool damaged=false;
-      img.Warning+=(sender,warning)=>{
-        string text=warning.Message.ToLowerInvariant();
-        if(text.Contains("librawdataerror")||text.Contains("corrupt")||text.Contains("truncat")||text.Contains("premature end"))damaged=true;
-      };
+      bool warned=false;
+      img.Warning+=(sender,warning)=>warned=true;
       img.Read(b,opts);
-      if(damaged)throw new InvalidDataException("Incomplete or damaged image");
+      // The native reader can return pixels on a warning. Do not classify
+      // data by localized message fragments or by the presence of pixels.
+      if(warned&&!preview)throw new InvalidDataException("Decoder warning");
       if(img.Width==0||img.Height==0||(long)img.Width*img.Height>160000000)throw new InvalidDataException();
       string captured=img.GetAttribute("exif:DateTimeOriginal")??img.GetAttribute("exif:DateTimeDigitized")??img.GetAttribute("dng:create.date");
       string camera=img.GetAttribute("exif:Model")??img.GetAttribute("dng:camera.model.name");
@@ -85,7 +84,7 @@ static class Decoder {
       if(img.GetColorProfile()!=null){
         try{img.TransformColorSpace(ColorProfiles.SRGB);}catch(MagickException){}
       }
-      var meta=new {captured,camera,lat,lon,raw,preview,width=img.Width,height=img.Height};
+      var meta=new {captured,camera,lat,lon,raw,preview,integrity=preview?"preview":"checked",width=img.Width,height=img.Height};
       if(small&&(img.Width>1536||img.Height>1536))img.Thumbnail(1536,1536);
       byte[] header=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(meta));
       if(header.Length>4096)throw new InvalidDataException();
@@ -111,13 +110,16 @@ static class Decoder {
         small=reader.ReadBoolean();
         byte[] bytes=reader.ReadBytes(size);
         if(bytes.Length!=size)return 2;
-      try{Render(bytes,raw,false);}
-      catch(Exception e) when(raw && (e is InvalidDataException || e is MagickException)){
-        try{Render(bytes,true,true);}
-        catch(Exception inner) when(inner is InvalidDataException || inner is MagickException){
-          Render(FindJpeg(bytes),true,true,true);
+        try{
+          if(!ContainerIntegrity.Complete(bytes,raw))throw new InvalidDataException("Unverified photo container");
+          Render(bytes,raw,false);
         }
-      }
+        catch(Exception e) when(raw && (e is InvalidDataException || e is MagickException)){
+          try{Render(bytes,true,true);}
+          catch(Exception inner) when(inner is InvalidDataException || inner is MagickException){
+            Render(FindJpeg(bytes),true,true,true);
+          }
+        }
         writer.Flush();
        }
       }

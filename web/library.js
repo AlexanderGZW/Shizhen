@@ -62,6 +62,7 @@ export function encode(p) {
     thumb: thumb?.split(',')[1],
     hash: p.hash,
     failed: !!p.fail,
+    invalid: !!p.invalid,
     preview: !!p.preview,
     miss: !!(p.noFace || p.noScene),
   };
@@ -71,8 +72,17 @@ export async function loadAlbum(key) {
     after = '';
   for (;;) {
     const chunk = await db('list', { key, after });
-    for (const [src, meta, album, albumTitle, mark, f, fv, pin, pv] of chunk) {
+    for (const [src, meta, album, albumTitle, mark, f, fv, pin, pv, quality] of chunk) {
       const p = { ...JSON.parse(meta), ...JSON.parse(src), album, albumTitle, mark, favorite: +f === 1, fv: +fv || 0, pinned: +pin === 1, pv: +pv || 0 };
+      p.needsCheck = quality === '-1';
+      p.verified = quality === '2';
+      if (p.needsCheck) {
+        p.preview = true;
+        p.embedded = false;
+        p.faces = [];
+        p.emb = p.pixels = p.hash = null;
+        p.blink = p.blur = false;
+      }
       if (!p.exif) p.time = p.modified || 0;
       p.emb = unpack(p.emb, Int8Array);
       p.pixels = unpack(p.pixels, Uint8Array);

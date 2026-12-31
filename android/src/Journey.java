@@ -70,21 +70,12 @@ final class Journey {
                 last=day;prev=time;
             }
         }
-        // Give large, multi-day collections a real shortlist, spaced over the trip.
+        // Choose one moment per known date before filling a second and third
+        // slot. Sample the whole day instead of always taking the first groups.
         int total=0;
         for(ArrayList<Long> group:groups)total+=group.size();
         int budget=total<=12?total:Math.max(3,(total+4)/5);
-        ArrayList<Integer> candidates=new ArrayList<>();
-        HashMap<String,Integer> daily=new HashMap<>();
-        for(int i=0;i<dates.size();i++){
-            String day=dates.get(i);
-            int count=daily.getOrDefault(day,0);
-            if(count<3&&!day.equals("00000000"))candidates.add(i);
-            daily.put(day,count+1);
-        }
-        HashSet<Integer> chosen=new HashSet<>();
-        int take=Math.min(budget,candidates.size());
-        for(int i=0;i<take;i++)chosen.add(candidates.get((int)Math.round(i*(candidates.size()-1.0)/Math.max(1,take-1))));
+        HashSet<Integer> chosen=representatives(dates,budget);
         try(SQLiteStatement stmt=db.compileStatement("UPDATE photos SET scene=?,reason=? WHERE id=?")){
             for(int i=0;i<groups.size();i++){
                 ArrayList<Long> ids=groups.get(i);
@@ -95,6 +86,27 @@ final class Journey {
             }
         }
         layout(db,key,0);
+    }
+    static HashSet<Integer> representatives(List<String> dates,int budget){
+        HashSet<Integer> chosen=new HashSet<>();
+        for(int pass=0;pass<3&&chosen.size()<budget;pass++){
+            ArrayList<Integer> candidates=new ArrayList<>();
+            for(int start=0;start<dates.size();){
+                String day=dates.get(start);
+                int end=start+1;
+                while(end<dates.size()&&day.equals(dates.get(end)))end++;
+                if(!day.equals("00000000")&&end-start>pass){
+                    candidates.add(pass==0?start:pass==1?end-1:start+(end-start)/2);
+                }
+                start=end;
+            }
+            int take=Math.min(budget-chosen.size(),candidates.size());
+            for(int i=0;i<take;i++){
+                int index=take==1?candidates.size()/2:(int)Math.round(i*(candidates.size()-1.0)/(take-1));
+                chosen.add(candidates.get(index));
+            }
+        }
+        return chosen;
     }
     static boolean changes(GalleryStore store,String key,JSONArray items)throws Exception{
         SQLiteDatabase db=store.db();boolean changed=false;

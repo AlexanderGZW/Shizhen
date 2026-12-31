@@ -88,7 +88,8 @@ namespace Shizhen {
     }
     static byte[] ReadBytes(Entry item,bool head){
       byte[] b=new byte[head?Math.Min(262144,item.size):item.size];
-      using(var input=new FileStream(item.path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,65536,FileOptions.None)){
+      using(var input=new FileStream(item.path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.SequentialScan)){
+        if(input.Length!=item.size)throw new InvalidDataException();
         int offset=0;
         while(offset<b.Length){
           int n=input.Read(b,offset,b.Length-offset);
@@ -124,6 +125,11 @@ namespace Shizhen {
         if(!small)lock(gate){if(cache.TryGetValue(item.id,out frame))return frame;}
         var bytes=ReadBytes(item,false);
         native=native||IsHeic(bytes);
+        // Browsers can display a partially received JPEG. Check scan boundaries
+        // before hash reuse, including a complete file read in preview mode.
+        bool jpeg=bytes.Length>=2&&bytes[0]==0xff&&bytes[1]==0xd8;
+        if(!native&&(jpeg||ext==".jpg"||ext==".jpeg"||ext==".jfif")&&!ContainerIntegrity.Jpeg(bytes))
+          throw new InvalidDataException("Incomplete JPEG");
         if(!native&&!small)return new Frame{bytes=bytes,type=mime};
         string hash;
         using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();

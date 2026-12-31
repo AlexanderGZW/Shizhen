@@ -9,8 +9,8 @@ using System.Text;
 using System.Windows.Forms;
 [assembly:AssemblyTitle("拾帧 · 本地智能选片")]
 [assembly:AssemblyProduct("Shizhen")]
-[assembly:AssemblyVersion("0.9.5.0")]
-[assembly:AssemblyFileVersion("0.9.5.0")]
+[assembly:AssemblyVersion("0.9.6.0")]
+[assembly:AssemblyFileVersion("0.9.6.0")]
 static class Starter {
   static string Quote(string a){
     int tail=a.Length-a.TrimEnd('\\').Length;

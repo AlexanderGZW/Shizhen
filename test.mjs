@@ -1,5 +1,21 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { windowBounds } from './web/virtual.js';
+import { exactCopies } from './web/engine.js';
+const identical = { verified:true, hash:'a'.repeat(64), size:100, album:'one' };
+const duplicateIndex = exactCopies([identical, {...identical,album:'two'}, {...identical,preview:true},
+  {...identical,verified:false}, {...identical,fail:'bad'}, {...identical,hash:'b'.repeat(64)}]);
+assert.deepEqual([duplicateIndex.count,duplicateIndex.cross,duplicateIndex.bytes,duplicateIndex.photos.length],[1,1,100,2]);
+for (const cols of [2,3,4,5,7]) {
+  const count=50003;
+  const top = windowBounds(count,cols,960,10,0,700);
+  const bottom = windowBounds(count,cols,960,10,top.total-700,700);
+  assert.equal(top.start,0);
+  assert.ok(top.end<140 && bottom.start>count-140);
+  assert.equal(bottom.end,count);
+  assert.ok(bottom.start%cols===0 && bottom.y < top.total-700);
+}
+console.log('PASS | exact copies and virtual album boundaries');
 import { photoFilter } from './web/engine.js';
 const testPhoto = {name:'雪山_42.NEF', time:1, day:20250503};
 for (const q of ['雪山 raw', '2025-05 .nef', '20250503 42','2025/05/03'])

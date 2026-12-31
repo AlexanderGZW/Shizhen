@@ -444,6 +444,8 @@ h1,
 option {
   background: #25272a;
 }
+#scrollSpace { position: relative; overflow-anchor: none; }
+#scrollSpace #grid { position: absolute; left: 0; right: 0; }
 #content {
   overflow: auto;
   min-height: 0;

@@ -197,7 +197,7 @@ export async function analyse(input, peek = false, fresh = false) {
   if (res.status === 503) throw Error('源文件离线');
   const nativeHash = res.headers.get('X-Source-Hash');
   if (res.headers.get('X-Reuse')) return { id: p.id, reuse: true, hash: nativeHash };
-  if (res.status === 422) throw Error('原片解码失败');
+  if (res.status === 422) throw Error('文件可能不完整或无法解码');
   if (!res.ok) throw Error(res.status === 409 ? '文件已更改，请重新导入' : '无法读取文件');
   const header = res.headers.get('X-Frame-Info');
   const decoded =
@@ -231,7 +231,8 @@ export async function analyse(input, peek = false, fresh = false) {
   let data = file,
     orientation = 'from-image';
   if (decoded) {
-    p.preview = p.embedded = !!decoded.preview;
+    p.preview = p.embedded = !!decoded.preview || decoded.integrity !== 'checked';
+    p.invalid = p.preview;
     p.hash = res.headers.get('X-Source-Hash');
   } else if (peek && file.size < p.size) {
     const tiny = (await thumbnail(file).catch(() => null)) || (await embeddedJpeg(file));
@@ -436,10 +437,10 @@ function quality(p) {
   p.burst = 0;
   p.best = false;
   p.reasons = [];
-  if (p.fail) {
+  if (p.fail || p.needsCheck) {
     p.auto = 'review';
     p.score = 0;
-    p.reasons.push(p.fail);
+    p.reasons.push(p.fail || '旧版缓存 · 需重新核验原片');
     return;
   }
   const faces = p.faces || [];
@@ -505,7 +506,7 @@ function quality(p) {
   );
 }
 function twinOf(p, q) {
-  if (q.fail || p.day !== q.day || km(q.loc, p.loc) > 0.2) return false;
+  if (q.fail || q.preview || p.day !== q.day || km(q.loc, p.loc) > 0.2) return false;
   const delta = diff(p.pixels, q.pixels),
     sim = similar(p.emb, q.emb);
   if (p.uncertain || q.uncertain) return sim > 0.955 && delta < 6;
@@ -550,6 +551,25 @@ function visualTwin(p, index) {
   }
   return hit;
 }
+// Exact content groups are independent of scene heuristics and mark edits.
+// Never count preview hashes, unreadable rows, or unverified legacy entries.
+export function exactCopies(rows) {
+  const byHash = new Map(), photos = [], group = new Map();
+  let bytes = 0, cross = 0;
+  for (const p of rows) {
+    if (!p.verified || p.preview || p.fail || !/^[0-9a-f]{64}$/.test(p.hash)) continue;
+    if (!byHash.has(p.hash)) byHash.set(p.hash, []);
+    byHash.get(p.hash).push(p);
+  }
+  for (const [hash, matches] of byHash) {
+    if (matches.length < 2) continue;
+    group.set(hash, group.size + 1);
+    if (matches.some(p => p.album !== matches[0].album)) cross++;
+    bytes += (matches.length - 1) * matches[0].size;
+    for (const p of matches) photos.push(p);
+  }
+  return { photos, count: group.size, group, bytes, cross };
+}
 export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   const now = Date.now();
   for (const p of rows) {
@@ -564,7 +584,7 @@ export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   for (let i = 0; i < rows.length; i++) {
     const p = rows[i];
     appendScene(scenes, p, mode);
-    if (p.fail) continue;
+    if (p.fail || p.preview) continue;
     let twin = p.hash && exact.get(p.hash);
     if (p.hash && !twin) exact.set(p.hash, p);
     if (!twin) twin = visualTwin(p, visual);
@@ -618,7 +638,7 @@ export function feature(scenes, limit = 2, density = 10) {
       p.feature = false;
       p.pickReason = '';
     }
-    const valid = g.filter((p) => !p.fail && status(p) === 'keep');
+    const valid = g.filter((p) => !p.fail && !p.preview && status(p) === 'keep');
     const chosen = [];
     for (let k = 0; k < Math.min(limit, Math.ceil(valid.length / 6)); k++) {
       let best = null,
@@ -673,11 +693,11 @@ export function feature(scenes, limit = 2, density = 10) {
   for (const c of candidates) take(c, c.p.best ? '连拍优选' : '场景代表照');
   // Keep the automatic choice available when a scene override is released.
   for (const group of scenes) {
-    const fixed = group.filter((p) => p.pinned && !p.fail);
+    const fixed = group.filter((p) => p.pinned && !p.fail && !p.preview);
     for (const p of group) {
       p.aiReason = p.pickReason;
       if (fixed.length) {
-        p.feature = !!p.pinned && !p.fail;
+        p.feature = !!p.pinned && !p.fail && !p.preview;
         p.pickReason = p.feature ? '手动固定代表照' : '';
       }
     }

@@ -5,6 +5,43 @@ using System.Linq;
 
 namespace Shizhen {
   sealed partial class Catalog {
+    internal static void CheckIntegrityUpgrade(){
+      string root=Path.Combine(Path.GetTempPath(),"Integrity-"+Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(root);
+      try{
+        string token=new string('b',64);
+        using(var db=new Catalog(root,null)){
+          db.Register(new[]{new Entry{id="a",path="x/sample.HeIc"},new Entry{id="b",path="x/sample.dng"}});
+          db.Exec("INSERT INTO analysis VALUES(?,?,2)",token,"{}");
+          db.Exec("INSERT INTO thumbs VALUES(?,?)",token,new byte[]{1,2,3});
+          db.Exec("INSERT INTO photos VALUES('a','A','old','keep',?)",token);
+          db.Exec("INSERT INTO photos VALUES('b','B','copy','',?)",token);
+          db.Exec("INSERT INTO story(id,f,p) VALUES('a',1,1)");
+          db.Exec("DELETE FROM settings WHERE k='integrity96'");
+        }
+        using(var db=new Catalog(root,null)){
+          if(db.Cached(token)||db.Thumb("a").Length!=3||db.MarkOf("a")!="keep"||
+             db.One("SELECT f+p FROM story WHERE id='a'")!="2")
+            throw new Exception("legacy integrity state");
+          try{db.RecoveryList(new[]{"a"},null);throw new Exception("unverified restore");}
+          catch(IOException){}
+          if(db.CopySelected(root,new[]{"a"},()=>false,(a,b)=>{}).skipped!=1)throw new Exception("unverified export");
+          db.Exec("INSERT INTO queue(id) VALUES('a')");
+          db.Save(new Record{id="a",hash=token,preview=true,invalid=true,meta="{}"},new Job());
+          if(db.Cached(token)||db.One("SELECT quality FROM analysis JOIN photos USING(token) WHERE id='a'")!="1")
+            throw new Exception("preview was promoted");
+          db.Exec("INSERT INTO queue(id) VALUES('a')");
+          db.Save(new Record{id="a",hash=token,meta="{}"},new Job());
+          if(!db.Cached(token)||db.MarkOf("a")!="keep"||db.RecoveryList(new[]{"a"},null).Length!=1)
+            throw new Exception("full analysis failed to restore eligibility");
+          db.Exec("INSERT INTO queue(id) VALUES('a')");
+          db.Save(new Record{id="a",failed=true,invalid=true,meta="{}"},new Job());
+          if(db.One("SELECT quality FROM analysis JOIN photos USING(token) WHERE id='a'")!="0")
+            throw new Exception("stale full result survived a failed recheck");
+        }
+      }finally{Directory.Delete(root,true);}
+      Console.WriteLine("PASS | integrity migration, marks, preview downgrade, restore and export gating");
+    }
     internal static void CheckManifest(){
       string root=Path.Combine(Path.GetTempPath(),"Manifest-"+Guid.NewGuid().ToString("N"));
       Directory.CreateDirectory(root);

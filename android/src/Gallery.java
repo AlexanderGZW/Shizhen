@@ -32,13 +32,19 @@ final class Gallery {
     ListView list;
     TextView dateLabel;
     int columns=3,gridColumns=3,storyColumns=1,lines,selected=-1,first,top;
-    boolean library;
+    boolean library,cachedOnly,selectionChanged;
+    final SharedPreferences preferences;
     int mode,visible,waiting;
     long revision;
     static final String[] TABS={"全部","精选","场景","收藏"};
     LinearLayout actions;
     TextView recommendation,restoreAction;
-    Gallery(Review u){ui=u;db=new GalleryStore(u);}
+    Gallery(Review u){
+        ui=u;db=new GalleryStore(u);
+        preferences=u.getSharedPreferences("gallery_layout",Context.MODE_PRIVATE);
+        gridColumns=preferences.getInt("grid",3);
+        storyColumns=preferences.getInt("story",1);
+    }
     static SharedPreferences grants(Context c){return c.getSharedPreferences("gallery_grants",Context.MODE_PRIVATE);}
     static boolean owns(Context c,String key){return grants(c).contains(key);}
     void release(String key){
@@ -89,6 +95,7 @@ final class Gallery {
         else library();
     }
     void library(){
+        cachedOnly=false;
         int e=++epoch;mode=0;detach();album=null;selected=-1;list=null;library=true;
         ui.title("我的相册",this::back);ui.state("正在读取本机索引…");
         run(e,()->{
@@ -113,7 +120,7 @@ final class Gallery {
         ScrollView scroll=new ScrollView(ui);LinearLayout shelf=ui.box(1);
         scroll.addView(shelf);ui.root.addView(scroll,ui.layout(-1,0,1));
         if(all.isEmpty())shelf.addView(ui.text("\n从一次旅行开始",23,ui.INK));
-        shelf.addView(ui.text("手机目录含子目录，浏览时缓存缩略图。电脑端在「手机互联」生成离线相册码，回首页扫码保存。",14,ui.DIM));
+        shelf.addView(ui.text("手机目录含子目录，浏览时缓存缩略图。电脑端在「手机互联」生成离线相册码，回首页扫码保存。\n双指缩放调整列数，点日期跳转月份。",14,ui.DIM));
         for(Album a:all){
             LinearLayout card=ui.box(0);card.setBackground(ui.bg(ui.SURFACE,16));int pad=ui.dp(9);card.setPadding(pad,pad,pad,pad);
             if(a.cached>0){
@@ -172,6 +179,7 @@ final class Gallery {
             .setNegativeButton("取消",null).setPositiveButton("开始缓存",(d,w)->cacheAlbum(a)).show();
     }
     void cacheAlbum(Album a){
+        cachedOnly=false;mode=0;
         int e=++epoch;list=null;
         ui.title("准备离线浏览",this::library);
         ProgressBar bar=new ProgressBar(ui,null,android.R.attr.progressBarStyleHorizontal);
@@ -302,14 +310,19 @@ final class Gallery {
     }
 
     void open(String key){open(key,0);}
-    void open(String key,int view){
+    void open(String key,int view){open(key,view,null);}
+    void open(String key,int view,String anchor){
+        selectionChanged=false;
         int e=++epoch;library=false;selected=-1;first=top=0;mode=view;
+        final boolean cached=cachedOnly;
         ui.title("照片",this::library);ui.state("正在加载时间轴…");
         run(e,()->{
             Journey.ensure(db,key);
-            ArrayList<Day> groups=db.days(key,view);
+            ArrayList<Day> groups=db.days(key,view,cached);
             for(Album a:db.albums())if(key.equals(a.key)){
-                post(e,()->{album=a;days=groups;waiting=a.pending;visible=groups.isEmpty()?0:groups.get(groups.size()-1).first+groups.get(groups.size()-1).size;grid();});return;
+                post(e,()->{album=a;days=groups;waiting=a.pending;visible=groups.isEmpty()?0:groups.get(groups.size()-1).first+groups.get(groups.size()-1).size;
+                    grid();
+                    if(anchor!=null&&list!=null)for(Day d:groups)if(anchor.equals(d.date)){list.setSelection(d.line);break;}});return;
             }
             post(e,this::library);
         });
@@ -327,6 +340,7 @@ final class Gallery {
         return days.get(lo);
     }
     void jump(int digits,String prefix){
+        int e=epoch;
         LinkedHashMap<String,Integer> map=new LinkedHashMap<>();
         for(Day d:days)if(d.date.startsWith(prefix)){
             String part=d.date.substring(0,digits);
@@ -339,11 +353,55 @@ final class Gallery {
         }
         new AlertDialog.Builder(ui).setTitle(digits==4?"跳转到年份":digits==6?prefix+" 年":prefix.substring(0,4)+" 年 "+prefix.substring(4)+" 月")
             .setItems(names,(d,i)->{
+                if(e!=epoch||list==null)return;
                 String key=keys[i];list.setSelection(map.get(key));
                 if(digits!=8&&!key.startsWith("0000"))jump(digits+2,key);
             }).setNegativeButton("停在这里",null).show();
     }
+    // Use each month's first header as the index for both jumping and fast scroll.
+    static final class Months {
+        final ArrayList<Integer> starts=new ArrayList<>();
+        final ArrayList<String> titles=new ArrayList<>();
+        final ArrayList<Integer> counts=new ArrayList<>();
+        Months(ArrayList<Day> days){
+            String last="";
+            for(Day d:days){
+                String ym=d.date.substring(0,6);
+                if(!ym.equals(last)){
+                    starts.add(d.line);
+                    titles.add(ym.startsWith("0000")?"日期未知":ym.substring(0,4)+" 年 "+ym.substring(4)+" 月");
+                    counts.add(0);
+                    last=ym;
+                }
+                int i=counts.size()-1;
+                counts.set(i,counts.get(i)+d.size);
+            }
+        }
+        int section(int line){
+            int i=Collections.binarySearch(starts,line);
+            return i>=0?i:Math.max(0,-i-2);
+        }
+    }
+    void jumpMonth(int e,Months months){
+        String[] labels=new String[months.titles.size()];
+        for(int i=0;i<labels.length;i++)
+            labels[i]=months.titles.get(i)+"   ·   "+months.counts.get(i)+(mode==2?" 组":" 张");
+        int current=months.section(list.getFirstVisiblePosition());
+        new AlertDialog.Builder(ui).setTitle("跳转月份")
+            .setSingleChoiceItems(labels,current,(d,i)->{
+                if(e==epoch&&list!=null)list.setSelection(months.starts.get(i));
+                d.dismiss();
+            })
+            .setNeutralButton("按年月日选择",(d,w)->{if(e==epoch)jump(4,"");})
+            .setNegativeButton("取消",null).show();
+    }
+    void toggleCached(){
+        String anchor=list==null||days.isEmpty()?null:day(list.getFirstVisiblePosition(),false).date;
+        cachedOnly=!cachedOnly;
+        open(album.key,mode,anchor);
+    }
     void grid(){
+        if(selectionChanged){open(album.key,mode);return;}
         int e=++epoch;selected=-1;library=false;
         list=null;
         ui.title(mode<0?"场景 "+(-mode):album.title,this::back);ui.header.setSingleLine();
@@ -361,6 +419,11 @@ final class Gallery {
             ui.root.addView(sync);
         }
         if(days.isEmpty()){
+            if(cachedOnly){
+                ui.root.addView(ui.text("本分类还没有已缓存的缩略图。",16,ui.DIM));
+                ui.root.addView(ui.button("显示全部照片",ui.MINT,this::toggleCached));
+                return;
+            }
             ui.root.addView(ui.text(mode==3?"暂无收藏，点开照片后轻触「收藏」。":mode==1?"暂无精选，在场景里选择一张照片并设为代表。":"暂无照片，可在相册管理中刷新。",16,ui.DIM));return;
         }
         boolean story=mode==1||mode==2;
@@ -368,19 +431,20 @@ final class Gallery {
         lines=0;
         for(Day d:days){d.line=lines;lines+=1+(d.size+columns-1)/columns;}
         LinearLayout toolbar=ui.box(0);ui.root.addView(toolbar);
-        dateLabel=ui.button("跳转日期",ui.SURFACE,()->jump(4,""));
-        dateLabel.setTextSize(14);
+        Months months=new Months(days);
+        dateLabel=ui.button("跳转月份",ui.SURFACE,()->jumpMonth(e,months));
+        dateLabel.setTextSize(13);dateLabel.setSingleLine();
         toolbar.addView(dateLabel,ui.layout(0,-2,1));
-        if(album.local()&&mode==0)toolbar.addView(ui.button(" 缓存本册 ",ui.SURFACE,()->prepare(album)));
-        toolbar.addView(ui.button("  "+columns+" 列  ",ui.MINT,()->{
-            Day d=day(list.getFirstVisiblePosition(),false);
-            int offset=Math.max(0,list.getFirstVisiblePosition()-d.line-1)*columns;
-            if(story)storyColumns=columns==1?2:1;
-            else gridColumns=columns==3?4:columns==4?2:3;
-            first=top=0;grid();list.setSelection(d.line+(offset==0?0:1+offset/columns));
-        }));
-        list=new ListView(ui);list.setDivider(null);list.setCacheColorHint(0);list.setVerticalScrollBarEnabled(true);
-        list.setFastScrollEnabled(true);list.setAdapter(new Timeline(e));
+        TextView cached=ui.button(cachedOnly?" ✓ 仅缓存 ":" 仅缓存 ",cachedOnly?ui.MINT:ui.SURFACE,this::toggleCached);
+        cached.setTextSize(13);toolbar.addView(cached);
+        if(album.local()&&mode==0&&!cachedOnly){
+            TextView download=ui.button(" 缓存本册 ",ui.SURFACE,()->prepare(album));
+            download.setTextSize(13);toolbar.addView(download);
+        }
+        toolbar.addView(ui.button(" "+columns+" 列 ",ui.MINT,()->
+            resize(columns==(story?2:4)?(story?1:2):columns+1,list.getFirstVisiblePosition(),0)));
+        list=new ZoomGrid(e);list.setDivider(null);list.setCacheColorHint(0);list.setVerticalScrollBarEnabled(true);
+        list.setAdapter(new Timeline(e,months));list.setFastScrollEnabled(true);
         list.setRecyclerListener(v->{
             if(v instanceof LinearLayout){
                 LinearLayout row=(LinearLayout)v;
@@ -398,6 +462,62 @@ final class Gallery {
         });
         ui.root.addView(list,ui.layout(-1,0,1));list.setSelectionFromTop(Math.min(first,lines-1),top);
     }
+    void resize(int target,int row,int y){
+        boolean story=mode==1||mode==2;
+        target=story?Math.max(1,Math.min(2,target)):Math.max(2,Math.min(4,target));
+        if(columns==target||row<0||row>=lines)return;
+        Day d=day(row,false);
+        int offset=(row-d.line-1)*columns;
+        if(story)storyColumns=target;else gridColumns=target;
+        preferences.edit().putInt(story?"story":"grid",target).apply();
+        first=top=0;
+        grid();
+        // grid recomputes Day.line for the new density.
+        list.setSelectionFromTop(d.line+(offset<0?0:1+offset/columns),y);
+    }
+    // Wait until all fingers lift to rebuild the list. Cancel the first
+    // touch so that Android cannot also open a tile after a pinch.
+    final class ZoomGrid extends ListView {
+        final int version;
+        final ScaleGestureDetector pinch;
+        boolean multi;
+        int anchor,offset;
+        float ratio;
+        ZoomGrid(int e){
+            super(ui);version=e;
+            pinch=new ScaleGestureDetector(ui,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+                @Override public boolean onScaleBegin(ScaleGestureDetector d){
+                    anchor=pointToPosition((int)d.getFocusX(),(int)d.getFocusY());
+                    View child=getChildAt(anchor-getFirstVisiblePosition());
+                    offset=child==null?0:child.getTop();
+                    return anchor>=0;
+                }
+                @Override public boolean onScale(ScaleGestureDetector d){
+                    ratio*=d.getScaleFactor();
+                    return true;
+                }
+            });
+            pinch.setQuickScaleEnabled(false);
+        }
+        @Override public boolean dispatchTouchEvent(MotionEvent event){
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){multi=false;ratio=1;anchor=-1;}
+            if(action==MotionEvent.ACTION_POINTER_DOWN&&!multi){
+                multi=true;
+                MotionEvent stop=MotionEvent.obtain(event);
+                stop.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(stop);
+                stop.recycle();
+            }
+            pinch.onTouchEvent(event);
+            if(!multi)return super.dispatchTouchEvent(event);
+            if(action==MotionEvent.ACTION_UP&&epoch==version&&anchor>=0){
+                if(ratio>1.18f)resize(columns-1,anchor,offset);
+                else if(ratio<0.84f)resize(columns+1,anchor,offset);
+            }
+            return true;
+        }
+    }
     // Avoid opening a long queue of off-screen original files during fast scrolling.
     static class Request {
         final int pos;
@@ -408,9 +528,15 @@ final class Gallery {
         if(v.getTag() instanceof Request)((Request)v.getTag()).stale=true;
         v.setTag(null);
     }
-    class Timeline extends BaseAdapter {
+    class Timeline extends BaseAdapter implements SectionIndexer {
         final int e;
-        Timeline(int version){e=version;}
+        final Months months;
+        Timeline(int version,Months index){e=version;months=index;}
+        public Object[] getSections(){return months.titles.toArray();}
+        public int getPositionForSection(int index){
+            return months.starts.get(Math.max(0,Math.min(index,months.starts.size()-1)));
+        }
+        public int getSectionForPosition(int position){return months.section(position);}
         public int getCount(){return lines;}
         public Day getItem(int p){return day(p,false);}
         public long getItemId(int p){return p;}
@@ -472,11 +598,12 @@ final class Gallery {
         if(pageEpoch!=e||!key.equals(pageAlbum)){pages.evictAll();pageAlbum=key;pageEpoch=e;}
         int start=pos/PAGE*PAGE;
         ArrayList<Photo> batch=pages.get(start);
-        if(batch==null){batch=db.page(key,start,mode);pages.put(start,batch);}
+        if(batch==null){batch=db.page(key,start,mode,cachedOnly);pages.put(start,batch);}
         return batch.get(pos-start);
     }
     void bind(int e,int pos,boolean detail,FrameLayout slot,ImageView pic,TextView status){
         Album a=album;
+        final boolean allowLocal=a.local()&&!cachedOnly;
         Request request=new Request(pos);slot.setTag(request);
         run(e,()->{
             if(request.stale)return;
@@ -485,7 +612,8 @@ final class Gallery {
             if(b==null){
                 b=GalleryImages.decode(db.read(p.id));
                 if(request.stale)return;
-                if(b==null&&a.local()){
+                if(b==null&&allowLocal){
+                    check(e);
                     b=thumbnail(p);
                     check(e);
                     if(request.stale)return;
@@ -493,14 +621,7 @@ final class Gallery {
                 }
                 if(b!=null)memory.put(p.id,b);
             }
-            boolean large=false;
-            if(detail&&a.local()){
-                try{
-                    Bitmap preview=GalleryImages.load(ui.getContentResolver(),Uri.parse(p.ref),1600);
-                    if(preview!=null){b=preview;large=true;}
-                }catch(IOException|RuntimeException ignored){}
-            }
-            final Bitmap image=b;final boolean preview=large;
+            final Bitmap image=b;
             post(e,()->{
                 if(request.stale||request!=slot.getTag())return;
                 pic.setImageBitmap(image);
@@ -528,13 +649,44 @@ final class Gallery {
                     ui.add(actions,ui.button("同组 "+p.members+" 张",ui.SURFACE,()->open(a.key,-p.scene)));
                     String source=new String[]{"无日期","拍摄时间","文件名推测","修改时间"}[p.kind];
                     ui.state(pretty(p.stamp)+(p.kind==0?"":"  "+p.stamp.substring(8,10)+":"+p.stamp.substring(10,12))+"   ·   "+source);
-                    caption.setText(p.ext+"    /    "+a.source()+"    /    "+(image==null?(a.local()?"请检查授权或导入电脑快照":"请重新扫码补图"):preview?"本机预览":"离线缩略图"));
+                    String prefix=p.ext+"  ·  "+a.source()+"  ·  ";
+                    caption.setText(prefix+(image==null?(a.local()?"请检查授权或导入电脑快照":"请重新扫码补图"):"离线缩略图"));
+                    if(allowLocal){
+                        caption.setTextColor(ui.MINT);
+                        caption.setMinHeight(ui.dp(44));
+                        caption.setGravity(Gravity.CENTER);
+                        caption.setText(prefix+"点击加载高清预览");
+                        caption.setOnClickListener(v->{
+                            if(epoch!=e)return;
+                            caption.setEnabled(false);
+                            caption.setText(prefix+"读取已授权文件…");
+                            run(e,()->{
+                                Bitmap full;
+                                try{full=GalleryImages.load(ui.getContentResolver(),Uri.parse(p.ref),1920);}
+                                catch(IOException|RuntimeException ignored){full=null;}
+                                final Bitmap rendered=full;
+                                post(e,()->{
+                                    if(rendered==null){
+                                        caption.setText(prefix+"加载失败，点击重试");
+                                        caption.setEnabled(true);
+                                    }else{
+                                        status.setText("");
+                                        pic.setImageBitmap(rendered);
+                                        pan(pic,0,0);
+                                        caption.setTextColor(ui.DIM);
+                                        caption.setText(prefix+"本机预览 "+rendered.getWidth()+" × "+rendered.getHeight());
+                                    }
+                                });
+                            });
+                        });
+                    }
                 }
             });
         });
     }
     TextView caption;
     void detail(int pos){
+        if(selectionChanged){open(album.key,mode);return;}
         if(pos<0||pos>=visible)return;
         int e=++epoch;
         if(selected>=0){
@@ -636,6 +788,9 @@ final class Gallery {
     void change(Photo photo,boolean pin,int pos){
         int e=epoch;Album a=album;Link link=peer;
         actions.removeAllViews();
+        // Returning or swiping before the worker responds must not reuse stale
+        // row counts after an item is removed from a filtered timeline.
+        selectionChanged=(mode==3&&!pin)||(mode==1&&pin);
         // Persist the tap even if the user immediately backs out or loses Wi-Fi.
         worker.execute(()->{
             try{
@@ -656,7 +811,7 @@ final class Gallery {
                     if(lost)detach();
                     if(pending!=null){resolve(pending,a.key,a.title,a.count);return;}
                     ui.toast(count>0?"已保存在手机，重新扫码后同步":a.linked()?"已同步到电脑":"已保存在本机");
-                    if(mode==3||mode==1&&pin)open(a.key,mode);else detail(pos);
+                    detail(pos);
                 });
             }catch(Exception ex){post(e,()->{ui.toast("未能保存，请检查可用空间");detail(pos);});}
         });
@@ -665,13 +820,13 @@ final class Gallery {
         ScaleGestureDetector pinch=new ScaleGestureDetector(ui,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             public boolean onScale(ScaleGestureDetector d){
                 float s=Math.max(1,Math.min(5,image.getScaleX()*d.getScaleFactor()));
-                image.setScaleX(s);image.setScaleY(s);pan(image,0,0);return true;
+                zoomAt(image,s,d.getFocusX(),d.getFocusY());return true;
             }
         });
         GestureDetector gesture=new GestureDetector(ui,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent ev){return true;}
             public boolean onDoubleTap(MotionEvent ev){
-                float s=image.getScaleX()>1?1:2;image.setScaleX(s);image.setScaleY(s);pan(image,0,0);return true;
+                zoomAt(image,image.getScaleX()>1?1:2,ev.getX(),ev.getY());return true;
             }
             public boolean onScroll(MotionEvent a,MotionEvent b,float x,float y){
                 if(!pinch.isInProgress())pan(image,-x,-y);
@@ -686,8 +841,25 @@ final class Gallery {
         pinch.setQuickScaleEnabled(false);
         box.setOnTouchListener((v,event)->{pinch.onTouchEvent(event);gesture.onTouchEvent(event);return true;});
     }
-    void pan(View image,float x,float y){
-        float w=(image.getScaleX()-1)*image.getWidth()/2,h=(image.getScaleY()-1)*image.getHeight()/2;
+    void zoomAt(ImageView image,float scale,float x,float y){
+        float ratio=scale/image.getScaleX();
+        float dx=(1-ratio)*(x-image.getWidth()/2f-image.getTranslationX());
+        float dy=(1-ratio)*(y-image.getHeight()/2f-image.getTranslationY());
+        image.setScaleX(scale);image.setScaleY(scale);
+        pan(image,dx,dy);
+    }
+    void pan(ImageView image,float x,float y){
+        // FIT_CENTER adds letterboxing. Never pan farther than the actual bitmap.
+        float width=image.getWidth(),height=image.getHeight();
+        if(image.getDrawable()!=null){
+            float iw=image.getDrawable().getIntrinsicWidth(),ih=image.getDrawable().getIntrinsicHeight();
+            if(iw>0&&ih>0){
+                float fit=Math.min(width/iw,height/ih);
+                width=iw*fit;height=ih*fit;
+            }
+        }
+        float w=Math.max(0,(image.getScaleX()*width-image.getWidth())/2);
+        float h=Math.max(0,(image.getScaleY()*height-image.getHeight())/2);
         image.setTranslationX(Math.max(-w,Math.min(w,image.getTranslationX()+x)));
         image.setTranslationY(Math.max(-h,Math.min(h,image.getTranslationY()+y)));
     }

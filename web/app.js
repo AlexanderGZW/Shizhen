@@ -1,6 +1,8 @@
+import { virtualAlbum } from './virtual.js';
+let virtualGrid;
 import qrcode from './lib/qrcode.js';
 import glyphs from './icons.js';
-import { photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
+import { exactCopies, photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
 import { db, loadAlbum, encode, migrate } from './library.js';
 
 const $ = (id) => document.getElementById(id),
@@ -43,6 +45,8 @@ const navs = {
   eyes: ['EyeClosed', '疑似闭眼'],
   blur: ['Focus', '疑似失焦'],
   duplicate: ['Copy', '相似与重复'],
+  copies: ['Layers', '相同原片'],
+  verify: ['ShieldCheck', '原片待核验'],
 };
 const bridge = window.chrome?.webview;
 function send(cmd, extra = {}) {
@@ -52,6 +56,7 @@ const dialog = $('dialog'),
   content = $('content'),
   viewer = $('viewer');
 let all = [],
+  copies = exactCopies([]),
   examples = [],
   rows = [],
   scenes = [],
@@ -113,6 +118,7 @@ const btn = (a, s, ic = '', style = 'btn', attr = '') =>
 const sq = (a, ic, t) => btn(a, '', ic, 'square', `title="${t}" aria-label="${t}"`);
 function refresh() {
   ({ scenes, bursts } = organize(rows, limit, density, grouping));
+  copies = exactCopies(rows);
   render();
 }
 async function switchAlbum(key) {
@@ -175,6 +181,10 @@ function listFor(id) {
       return rows.filter((p) => p.blink);
     case 'blur':
       return rows.filter((p) => p.blur);
+    case 'verify':
+      return rows.filter(p => p.needsCheck || p.fail || p.embedded);
+    case 'copies':
+      return copies.photos;
     case 'duplicate':
       return rows.filter((p) => p.reasons.some((t) => t === '完全重复' || t === '高度相似'));
     case 'burst':
@@ -198,7 +208,7 @@ function side() {
     ${pending ? btn('task', '继续扫描 · ' + pending.done + '/' + pending.total, 'Play', 'btn resume') : ''}
     <div class="sidenav">
     <h4>照片库</h4>${['all', 'scenes', 'picks', 'favorites', 'burst'].map(nav).join('')}
-    <h4>智能筛查</h4>${['eyes', 'blur', 'duplicate'].map(nav).join('')}
+    <h4>智能筛查</h4>${['eyes', 'blur', 'duplicate', 'copies', 'verify'].map(nav).join('')}
     <h4>相册</h4>${all.length ? lib('*') : ''}${albums.map(lib).join('')}${lib('demo')}
     </div>
     <div class="asidefoot">
@@ -206,16 +216,25 @@ function side() {
     <div class="private">${icon('ShieldCheck', 18)} <span>${session?.inbox ? '正在接收原片' : session ? '局域网共享中' : home.active ? '家庭备份接收中' : home.paired ? '家庭备份已暂停' : '仅在本机处理'}</span> ${sq('settings', 'Settings2', '偏好设置')}</div></div>`;
 }
 function header() {
+  const outdated = rows.filter(p => p.needsCheck).length;
+  const info = page === 'copies'
+    ? `${copies.count} 组 · 跨相册 ${copies.cross} 组 · 多余副本约 ${(copies.bytes / 1048576).toFixed(1)} MB · 仅作对比`
+    : page === 'verify' || outdated
+      ? `${outdated ? outdated + ' 张旧缓存待核验' : '仅预览或未读取'} · 原片核验后可导出和恢复`
+      : '';
   let title = page === 'all' ? titleOf(album) : navs[page][1];
   if (group) title = '场景 ' + pad(group);
   $('header').innerHTML =
     `<div class="heading"><div class="line">${group ? sq('scenes', 'ArrowLeft', '返回全部场景') : ''}<h1 title="${esc(title)}">${esc(title)}</h1>
-  ${album === 'demo' ? '<button class="example" data-a="about">示例相册</button>' : ''}</div>
-  <div class="meta">${page !== 'all' ? esc(titleOf(album)) + '<i></i>' : ''}${span(rows)}<i></i>${rows.length} 张照片<i></i>${scenes.length} 个场景</div></div>
+  ${album === 'demo' ? '<button class="example" data-a="about">示例相册</button>' : ''}
+  ${page === 'verify' && album !== 'demo' && listFor('verify').length ? btn('checkFiles', '核验原片', 'Scan', 'btn prime') : ''}</div>
+  <div class="meta">${info || (page !== 'all' ? esc(titleOf(album)) + '<i></i>' : '') + span(rows) + '<i></i>' + rows.length + ' 张照片<i></i>' + scenes.length + ' 个场景'}</div></div>
   <div class="tools">${canFind() ? sq('find', 'Search', '查找照片 (Ctrl+F)') : ''}${sq('undo', 'Undo2', '撤销上次标记 (Ctrl+Z)').replace('<button', '<button ' + (history.length ? '' : 'disabled'))}
   ${btn('mobile', session?.inbox ? '手机接收中' : session ? (session.online ? '手机已连接' : '共享中') : '手机互联', 'Link2', session ? 'btn prime' : 'btn')}${btn('export', '导出', 'Download')}${sq('more', 'MoreHorizontal', '相册操作')}</div>`;
 }
 function render() {
+  virtualGrid?.close();
+  virtualGrid = null;
   const scroll = content.scrollTop;
   side();
   header();
@@ -245,7 +264,7 @@ function render() {
   ${
     groups
       ? tuning
-      : `<label class="sort">${icon(sort === 'reverse' ? 'ArrowUpWideNarrow' : 'ArrowDownWideNarrow', 16)}<select id="sort" aria-label="照片排序">
+      : page === 'copies' ? '<span>按内容分组</span>' : `<label class="sort">${icon(sort === 'reverse' ? 'ArrowUpWideNarrow' : 'ArrowDownWideNarrow', 16)}<select id="sort" aria-label="照片排序">
     ${Object.entries({ time: '时间正序', reverse: '时间倒序', name: '文件名', quality: '清晰度' })
       .map(([k, v]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${v}</option>`)
       .join('')}</select>${icon('ChevronDown', 13)}</label><span class="divider"></span>`
@@ -254,9 +273,9 @@ function render() {
   subset = base.filter((p) => groups || tab === 'all' || status(p) === tab);
   if (!groups) {
     $('findCount').textContent = '当前筛选 ' + subset.length + ' 张';
-    if (sort === 'reverse') subset.reverse();
-    if (sort === 'name') subset.sort((a, b) => byName.compare(a.name, b.name));
-    if (sort === 'quality') subset.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
+    if (page !== 'copies' && sort === 'reverse') subset.reverse();
+    if (page !== 'copies' && sort === 'name') subset.sort((a, b) => byName.compare(a.name, b.name));
+    if (page !== 'copies' && sort === 'quality') subset.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
   }
   content.style.setProperty('--cols', columns);
   $('pages')?.remove();
@@ -284,10 +303,13 @@ function render() {
       (g, i) =>
         `<button class="scene" data-a="compare" data-id="${g[0].id}"><div class="cover pair">${pic(g[0])}${pic(g[1])}<span>${g.length} 张</span></div><div class="scenemeta"><strong>连拍 ${pad(i + 1)}</strong><small>${time(g[0].time)}</small></div><div class="scenefoot">${icon('Columns2', 15)} 同步对比</div></button>`,
     );
+  } else if (subset.length > 96) {
+    virtualGrid = virtualAlbum(content, subset, p => card(p, page === 'picks'), p => date(p.time));
   } else if (page === 'picks') {
     mount(subset, (p) => card(p, true));
   } else mount(subset, (p) => card(p));
   content.scrollTop = scroll;
+  virtualGrid?.schedule();
 }
 function mount(items, fn) {
   const perPage = 96,
@@ -323,7 +345,7 @@ function pic(p) {
     : `<div class="missing">${icon('ImageOff', 25)}${esc(p.fail)}</div>`;
 }
 function card(p, story = false) {
-  const reason = p.fail
+  const reason = p.needsCheck ? '待核验' : p.fail
     ? '未读取'
     : p.blink
       ? '疑似闭眼'
@@ -341,7 +363,7 @@ function card(p, story = false) {
     ${p.favorite ? '<span style="position:absolute;left:12px;bottom:36px;color:#ff9b9b;text-shadow:0 1px 4px #111;font-size:21px">♥</span>' : ''}
     <div class="flags">${badge(p)}${reason ? `<span>${reason}</span>` : ''}</div>
     ${p.feature ? `<div class="star" title="旅行精选">${icon('Sparkles', 18)}</div>` : ''}
-    <div class="caption"><span>${story ? (p.uncertain ? '时间待确认' : date(p.time, false)) + ' · ' + esc(p.pickReason) : esc(p.name)}</span>
+    <div class="caption"><span>${page === 'copies' ? '第 ' + copies.group.get(p.hash) + ' 组 · ' + esc(p.name) + ' · ' + esc(p.albumTitle || p.folder) : story ? (p.uncertain ? '时间待确认' : date(p.time, false)) + ' · ' + esc(p.pickReason) : esc(p.name)}</span>
     ${p.burst ? `<button data-a="compare" data-id="${p.id}" title="展开同步对比">${icon('Layers', 14)} ${bursts[p.burst - 1].length}</button>` : ''}</div>
   </article>`;
 }
@@ -727,12 +749,13 @@ async function analyseOne(input, j, allowMissing) {
       return { offline: true, name: input.name };
     return {
       ...input,
+      invalid: e.message === '文件可能不完整或无法解码',
       faces: [],
       time: input.modified || 0,
       fail:
         input.size > 209715200
           ? '超过 200 MB'
-          : ['文件已更改，请重新导入', '原片解码失败', '源文件离线'].includes(e.message)
+          : ['文件已更改，请重新导入', '文件可能不完整或无法解码', '源文件离线'].includes(e.message)
             ? e.message
             : '文件不可读或格式不支持',
     };
@@ -893,7 +916,7 @@ function scopeSelect(forPhone) {
     '<label class="inputlabel">照片范围<select id="batchScope">' +
     Object.entries(names)
       .map(([k, name]) => {
-        const n = chosen(k).filter((p) => !p.fail).length;
+        const n = chosen(k).filter((p) => forPhone ? !p.fail : p.verified).length;
         const selected = forPhone
           ? page === 'all' && tab === 'all' && chosen('review').length
             ? 'review'
@@ -981,7 +1004,7 @@ function homePanel() {
   const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.5 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.6 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
       home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
@@ -1058,7 +1081,7 @@ function restorePanel() {
   const valid = album !== 'demo';
   const scopes = valid ? {scope:'当前筛选', picks:'旅行精选', favorites:'我的收藏', keep:'已入选', all:'整本相册'} : {};
   const options = Object.entries(scopes).map(([key, title]) =>
-    '<option value="' + key + '">' + title + ' · ' + chosen(key).filter(p => !p.fail).length + ' 张</option>').join('');
+    '<option value="' + key + '">' + title + ' · ' + chosen(key).filter(p => p.verified).length + ' 张</option>').join('');
   modal('授权手机恢复原片',
     '<p>仅对本次配对的手机开放以下范围。允许获取文件名、相册日期、内容摘要和完整原片，原片可能含有 GPS 和拍摄信息。</p>' +
     '<label class="inputlabel">原片来源<select id="restoreScope">' + options +
@@ -1071,7 +1094,7 @@ function restorePanel() {
 async function grantRestore() {
   if (connecting || session) return;
   const source = $('restoreScope').value, ip = $('restoreScope').dataset.ip;
-  const photos = source === 'home' ? [] : chosen(source).filter(p => !p.fail);
+  const photos = source === 'home' ? [] : chosen(source).filter(p => p.verified);
   const ids = photos.map(p => p.id).join(',');
   const days = photos.map(p => p.time && p.day ? p.day : 0).join(',');
   if (source !== 'home' && !ids) return notify('当前范围没有可恢复的照片');
@@ -1116,7 +1139,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.9.5，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.9.6，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1290,7 +1313,7 @@ function exportPanel() {
   );
 }
 async function copyOriginals() {
-  const photos = chosen($('batchScope').value).filter((p) => !p.fail);
+  const photos = chosen($('batchScope').value).filter((p) => p.verified);
   if (!photos.length) return notify('所选范围没有可导出的照片');
   copyActive = true;
   modal(
@@ -1405,7 +1428,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.5</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1573,6 +1596,15 @@ document.addEventListener('click', async (e) => {
     case 'full':
       await runAnalysis([focus], false, album, titleOf(album), true);
       break;
+    case 'checkFiles':
+      if (!subset.length) return notify('当前筛选没有待核验的照片');
+      modal('重新核验 ' + subset.length + ' 张原片？',
+        '<p>读取当前筛选内的原文件，包括已挂载的网盘。保留手动标记和收藏。核验失败的文件仅供复核。</p>',
+        btn('close', '取消') + btn('startChecks', '开始核验', 'Scan', 'btn prime'));
+      break;
+    case 'startChecks':
+      await runAnalysis(subset, false, album, titleOf(album), true);
+      break;
     case 'reanalyze':
       await runAnalysis(rows, false, album, titleOf(album), true);
       break;
@@ -1727,6 +1759,7 @@ document.addEventListener('input', (e) => {
     columns = 9 - Number(e.target.value);
     localStorage.columns = columns;
     content.style.setProperty('--cols', columns);
+    virtualGrid?.schedule();
   }
 });
 document.addEventListener('change', (e) => {

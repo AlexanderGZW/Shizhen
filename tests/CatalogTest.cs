@@ -23,6 +23,7 @@ namespace Shizhen {
     }
     static void Main(){
       Catalog.CheckManifest();
+      Catalog.CheckIntegrityUpgrade();
       var brand=System.Text.Encoding.ASCII.GetBytes("\0\0\0\u001cftypmif1\0\0\0\0mif1heichevc");
       Assert(Originals.IsHeic(brand),"compatible HEIC brand");
       brand[3]=20;

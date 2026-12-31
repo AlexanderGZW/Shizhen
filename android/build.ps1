@@ -16,7 +16,7 @@ try {
  Assert-MobileBuild 'resources'
  & "$Tools\aapt2.exe" link -I $Platform -A assets --manifest AndroidManifest.xml -o "$tmp\base.apk" "$tmp\res.zip"
  Assert-MobileBuild 'manifest'
- & "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$tmp\classes" src\Link.java src\Review.java src\SendPhotos.java src\BackupJob.java src\Ledger.java src\HomeSetup.java src\Gallery.java src\GalleryStore.java src\GalleryImages.java src\Journey.java src\RestoreCenter.java src\RestoreFiles.java src\RestoreSearch.java
+ & "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$tmp\classes" src\Link.java src\Review.java src\SendPhotos.java src\BackupPolicy.java src\BackupJob.java src\Ledger.java src\HomeSetup.java src\Gallery.java src\GalleryStore.java src\GalleryImages.java src\Journey.java src\RestoreCenter.java src\RestoreFiles.java src\RestoreSearch.java
  Assert-MobileBuild 'javac'
  & "$Jdk\bin\jar.exe" cf "$tmp\app.jar" -C "$tmp\classes" .
  Assert-MobileBuild 'jar'
@@ -31,9 +31,9 @@ try {
   & "$Jdk\bin\keytool.exe" -genkeypair -noprompt -keystore $Key -alias shizhen-test -keyalg RSA -keysize 3072 -validity 3650 -storepass android -keypass android -dname "CN=Shizhen Local Test"
   Assert-MobileBuild 'test key'
  }
- $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.5-Android.apk'
+ $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.6-Android.apk'
  if($Release){
-  $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.5-Android-release.apk'
+  $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.6-Android-release.apk'
   & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias $KeyAlias --ks-pass env:SHIZHEN_STORE_PASS --key-pass env:SHIZHEN_KEY_PASS --out $out "$tmp\aligned.apk"
  }else{
   & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias shizhen-test --ks-pass pass:android --out $out "$tmp\aligned.apk"

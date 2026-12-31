@@ -77,6 +77,15 @@ namespace Shizhen {
       Exec("CREATE INDEX IF NOT EXISTS ix_token ON photos(token)");
       Exec("CREATE TABLE IF NOT EXISTS decisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT REFERENCES photos ON DELETE CASCADE,beforeMark TEXT,afterMark TEXT)");
       Exec("CREATE TABLE IF NOT EXISTS queue(pos INTEGER PRIMARY KEY,id TEXT UNIQUE REFERENCES sources)");
+      // Retain thumbnail, story and manual decisions. A full analysis from a
+      // decoder without structure checks must not authorize a restore/export.
+      if(Get("integrity96")==null)Transaction(()=>{
+        var formats=Originals.Extensions.Concat(new[]{".jpg",".jpeg",".jfif"});
+        var affected=String.Join(" OR ",formats.Select(x=>"s.pathkey LIKE '%"+x+"'"));
+        Exec("UPDATE analysis SET quality=-1 WHERE quality=2 AND (instr(meta,'\"detectedFormat\":\"HEIC\"')>0 "+
+             "OR token IN (SELECT p.token FROM photos p JOIN sources s USING(id) WHERE "+affected+"))");
+        Put("integrity96","done");
+      });
       if(Get("legacy")==null&&File.Exists(registry)){
         var entries=Json().Deserialize<Dictionary<string,Entry>>(File.ReadAllText(registry));
         if(entries!=null)Register(entries.Values);
@@ -129,7 +138,7 @@ namespace Shizhen {
     }
     public sealed class Record {
       public string id,meta,hash,thumb,mark,album,albumTitle;
-      public bool failed,preview,miss,reuse;
+      public bool failed,preview,miss,reuse,invalid;
     }
     #pragma warning restore 0649
     Job Current(){string v=Get("job");return String.IsNullOrEmpty(v)?null:Json().Deserialize<Job>(v);}
@@ -144,14 +153,15 @@ namespace Shizhen {
         if(r.failed)job.errors++;
         if(r.miss)job.miss++;
         if(r.reuse)job.cached++;
-        if(old!=null&&(r.failed||((r.miss||r.preview)&&One("SELECT 1 FROM photos JOIN analysis USING(token) WHERE id=? AND quality=2",r.id)!=null)))return;
+        if(old!=null&&!r.invalid&&(r.failed||((r.miss||r.preview)&&One("SELECT 1 FROM photos JOIN analysis USING(token) WHERE id=? AND quality=2",r.id)!=null)))return;
       }
       string token=r.failed||r.preview||r.miss||String.IsNullOrEmpty(r.hash)?"local:"+r.id:r.hash;
       if(r.reuse){
         if(!Cached(token))throw new IOException("缓存已失效");
       }else{
-        Exec("INSERT OR IGNORE INTO analysis VALUES(?,?,?)",token,r.meta,r.failed?0:r.preview||r.miss?1:2);
-        Exec("UPDATE analysis SET meta=?,quality=? WHERE token=?",r.meta,r.failed?0:r.preview||r.miss?1:2,token);
+        int quality=r.failed?0:r.preview||r.miss?1:legacy?-1:2;
+        Exec("INSERT OR IGNORE INTO analysis VALUES(?,?,?)",token,r.meta,quality);
+        if(!legacy)Exec("UPDATE analysis SET meta=?,quality=? WHERE token=?",r.meta,quality,token);
         if(!String.IsNullOrEmpty(r.thumb))
           Exec("INSERT OR REPLACE INTO thumbs VALUES(?,?)",token,Convert.FromBase64String(r.thumb));
         else Exec("DELETE FROM thumbs WHERE token=?",token);
@@ -228,7 +238,7 @@ namespace Shizhen {
           case "migrated":
             Transaction(()=>{Put("legacy","done");Sweep();});break;
           case "list":
-            const string select="SELECT s.data,a.meta,p.album,p.title,p.mark,coalesce(t.f,0),coalesce(t.fv,0),coalesce(t.p,0),coalesce(t.pv,0) FROM photos p JOIN sources s ON s.id=p.id JOIN analysis a ON a.token=p.token LEFT JOIN story t ON t.id=p.id WHERE p.id>? ";
+            const string select="SELECT s.data,a.meta,p.album,p.title,p.mark,coalesce(t.f,0),coalesce(t.fv,0),coalesce(t.p,0),coalesce(t.pv,0),a.quality FROM photos p JOIN sources s ON s.id=p.id JOIN analysis a ON a.token=p.token LEFT JOIN story t ON t.id=p.id WHERE p.id>? ";
             return m["key"]=="*"?Query(select+"ORDER BY p.id LIMIT 384",m["after"]):Query(select+"AND p.album=? ORDER BY p.id LIMIT 384",m["after"],m["key"]);
           case "storyEdit":
             return StoryEdit(m["id"],m["field"],m["value"],long.Parse(m["rev"]),m["members"].Split(','));

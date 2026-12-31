@@ -15,6 +15,7 @@ final class GalleryStore extends SQLiteOpenHelper {
     static final String TILES="CREATE TABLE tiles(id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,used INTEGER NOT NULL,image BLOB NOT NULL)";
     static final String DAYS="SELECT substr(stamp,1,8),count(*) FROM photos WHERE album=? GROUP BY 1 ORDER BY 1 DESC";
     static final String FETCH="SELECT id,ref,stamp,kind,ext FROM photos WHERE album=? ORDER BY stamp DESC,id DESC LIMIT 60 OFFSET ?";
+    static final String CACHED_ONLY=" AND EXISTS (SELECT 1 FROM tiles WHERE tiles.id=photos.id)";
     static final String EVICT="DELETE FROM tiles WHERE id=(SELECT id FROM tiles ORDER BY used,id LIMIT 1)";
     static final String STAGE="CREATE TEMP TABLE incoming(ref TEXT PRIMARY KEY,version TEXT,stamp TEXT,kind INTEGER,ext TEXT)";
     static final String PRUNE="DELETE FROM photos WHERE album=? AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.ref=photos.ref AND i.version=photos.version AND i.version<>'')";
@@ -71,9 +72,13 @@ final class GalleryStore extends SQLiteOpenHelper {
         }
         return list;
     }
-    ArrayList<Day> days(String key,int view){
+    // Counts and paged reads must address exactly the same filtered rows.
+    String filter(int view,boolean cachedOnly){
+        return Journey.filter(view)+(cachedOnly?CACHED_ONLY:"");
+    }
+    ArrayList<Day> days(String key,int view,boolean cachedOnly){
         ArrayList<Day> list=new ArrayList<>();int start=0;
-        try(Cursor c=db().rawQuery(DAYS.replace(" GROUP BY",Journey.filter(view)+" GROUP BY"),new String[]{key})){
+        try(Cursor c=db().rawQuery(DAYS.replace(" GROUP BY",filter(view,cachedOnly)+" GROUP BY"),new String[]{key})){
             while(c.moveToNext()){
                 int size=c.getInt(1);
                 list.add(new Day(c.getString(0),start,size));start+=size;
@@ -81,9 +86,9 @@ final class GalleryStore extends SQLiteOpenHelper {
         }
         return list;
     }
-    ArrayList<Photo> page(String key,int offset,int view){
+    ArrayList<Photo> page(String key,int offset,int view,boolean cachedOnly){
         ArrayList<Photo> list=new ArrayList<>();
-        try(Cursor c=db().rawQuery(FETCH.replace("ext FROM","ext,scene,reason,f,p,chosen,members FROM").replace(" ORDER BY",Journey.filter(view)+" ORDER BY"),new String[]{key,""+offset})){
+        try(Cursor c=db().rawQuery(FETCH.replace("ext FROM","ext,scene,reason,f,p,chosen,members FROM").replace(" ORDER BY",filter(view,cachedOnly)+" ORDER BY"),new String[]{key,""+offset})){
             while(c.moveToNext())list.add(new Photo(c));
         }
         return list;

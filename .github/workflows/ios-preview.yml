@@ -1,0 +1,53 @@
+name: iPhone simulator build
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios/iphone-preview]
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ios-check]')
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Isolate the SDK on the runner
+        run: echo "DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.202'
+      - name: Check build environment
+        run: |
+          xcodebuild -version
+          dotnet --version
+          plutil -lint Info.plist PrivacyInfo.xcprivacy
+          dotnet workload install ios --version 10.0.202
+      - name: Compile and bundle iPhone simulator app
+        run: |
+          case "$(uname -m)" in
+            arm64) rid=iossimulator-arm64 ;;
+            x86_64) rid=iossimulator-x64 ;;
+            *) exit 1 ;;
+          esac
+          dotnet build Shizhen.csproj -f net10.0-ios -r "$rid" -c Debug
+          app="bin/Debug/net10.0-ios/$rid/Shizhen.app"
+          test -x "$app/Shizhen"
+          plutil -lint "$app/Info.plist"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Shizhen-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shizhen-iOS-Simulator
+          path: ${{ runner.temp }}/Shizhen-Simulator.zip
+          if-no-files-found: error
+          retention-days: 7

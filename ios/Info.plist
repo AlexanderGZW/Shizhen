@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>UIDeviceFamily</key><array><integer>1</integer></array>
+  <key>UILaunchScreen</key><dict/>
+  <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+    <key>UISceneConfigurations</key>
+    <dict>
+      <key>UIWindowSceneSessionRoleApplication</key>
+      <array><dict>
+        <key>UISceneConfigurationName</key><string>Shizhen</string>
+        <key>UISceneDelegateClassName</key><string>ShizhenScene</string>
+      </dict></array>
+    </dict>
+  </dict>
+  <key>NSLocalNetworkUsageDescription</key><string>连接你选择的拾帧电脑，发送或恢复完整照片。</string>
+  <key>NSCameraUsageDescription</key><string>扫描拾帧电脑的临时配对码。不会保存拍摄画面。</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>读取你选择的照片原始文件，保留拍摄信息并发送到已配对电脑。可仅授权部分照片。</string>
+  <key>UIFileSharingEnabled</key><true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+</dict></plist>

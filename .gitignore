@@ -33,3 +33,10 @@ sources.json
 .idea/
 Thumbs.db
 .DS_Store
+/ios/bin/
+/ios/obj/
+/tests/iphone/bin/
+/tests/iphone/obj/
+*.ipa
+*.mobileprovision
+*.csproj.user

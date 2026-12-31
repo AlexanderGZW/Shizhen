@@ -14,7 +14,7 @@ if($sdk -notmatch '^([^ ]+) \[(.+)\]'){throw 'The .NET SDK is required for the d
 $roslyn=Join-Path $Matches[2] ($Matches[1]+'\Roslyn\bincore\csc.dll')
 dotnet $roslyn /nologo /utf8output /codepage:65001 /nostdlib /optimize+ /target:exe /platform:x64 /out:$stage\Decoder.exe /r:$fx\mscorlib.dll /r:$fx\System.dll /r:$fx\System.Core.dll /r:$fx\System.Web.Extensions.dll /r:$fx\netstandard.dll /r:$stage\Magick.NET-Q8-x64.dll /r:$stage\Magick.NET.Core.dll windows\Decoder.cs
 if($LASTEXITCODE -ne 0){throw 'Decoder build failed'}
-& $compiler /nologo /utf8output /codepage:65001 /target:winexe /optimize+ /platform:x64 /win32icon:windows\app.ico /out:$stage\Shizhen.exe /r:System.Web.Extensions.dll /r:$ref.Core.dll /r:$ref.WinForms.dll windows\Program.cs windows\Originals.cs windows\Catalog.cs windows\Sync.cs windows\Delivery.cs windows\Inbox.cs windows\Backup.cs windows\Receipts.cs windows\Resident.cs /r:System.Security.dll
+& $compiler /nologo /utf8output /codepage:65001 /target:winexe /optimize+ /platform:x64 /win32icon:windows\app.ico /out:$stage\Shizhen.exe /r:System.Web.Extensions.dll /r:$ref.Core.dll /r:$ref.WinForms.dll windows\Program.cs windows\Originals.cs windows\Catalog.cs windows\Sync.cs windows\Restore.cs windows\Delivery.cs windows\Inbox.cs windows\Backup.cs windows\Receipts.cs windows\Resident.cs /r:System.Security.dll
 if($LASTEXITCODE -ne 0){throw 'Application build failed'}
 $pack=Join-Path (Resolve-Path $dir).Path 'assets.zip'
 [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $stage).Path,$pack)

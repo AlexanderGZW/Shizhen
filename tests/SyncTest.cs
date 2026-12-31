@@ -75,6 +75,31 @@ namespace Shizhen {
           }
           Console.WriteLine("PASS | travel snapshots, phone favorite and pin, desktop changes, stale and repeated edits");
         }
+        var original=Path.Combine(root,"recovery.jpg");
+        byte[] data=Enumerable.Range(0,Inbox.Chunk+123).Select(i=>(byte)(i%251)).ToArray();
+        File.WriteAllBytes(original,data);
+        var stamp=File.GetLastWriteTimeUtc(original);
+        string digest;
+        using(var sha=SHA256.Create())digest=BitConverter.ToString(sha.ComputeHash(data)).Replace("-","");
+        db.Receipt(root,"recovery.jpg",digest,false);
+        db.Receipt(root,"unfinished.jpg",digest,true);
+        var grant=db.RecoveryList(null,root);
+        Check(grant.Length==1&&grant[0].backup&&grant[0].size==data.Length,"only completed receipts");
+        using(var restore=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},
+          new string[0],new string[0],(a,b,c)=>{},restore:grant)){
+          var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+          using(var test=Process.Start(pi)){
+            test.StandardInput.WriteLine(restore.code);
+            Check(test.StandardOutput.ReadLine()=="resumed","resume at 512 KiB");
+            data[0]^=1;File.WriteAllBytes(original,data);File.SetLastWriteTimeUtc(original,stamp);
+            test.StandardInput.WriteLine("modified");
+            Check(test.StandardOutput.ReadLine()=="verified"&&test.WaitForExit(6000)&&test.ExitCode==0&&restore.Stopped,"detect source replacement and close");
+          }
+        }
+        File.Delete(original);
+        Check(db.RecoveryList(null,root)[0].size==0,"missing original");
+        Console.WriteLine("PASS | SZ11 scope, single phone, resume, prefix + block integrity, same-size edits, missing file and revoke");
         var box=new Inbox(root);
         using(var receiver=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},new string[0],new string[0],(a,b,c)=>{},box)){
           var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){

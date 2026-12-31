@@ -37,7 +37,7 @@ final class Gallery {
     long revision;
     static final String[] TABS={"全部","精选","场景","收藏"};
     LinearLayout actions;
-    TextView recommendation;
+    TextView recommendation,restoreAction;
     Gallery(Review u){ui=u;db=new GalleryStore(u);}
     static SharedPreferences grants(Context c){return c.getSharedPreferences("gallery_grants",Context.MODE_PRIVATE);}
     static boolean owns(Context c,String key){return grants(c).contains(key);}
@@ -513,6 +513,15 @@ final class Gallery {
                     badge.setText(message);badge.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);
                 }else{
                     recommendation.setText("场景 "+p.scene+"   ·   "+(p.pinned?"手动固定代表照":p.pick?Journey.REASONS[p.reason]:"未选为代表照"));
+                    if(a.linked())restoreAction.setOnClickListener(v->{
+                        String label=a.title+" · "+pretty(p.stamp)+" · 场景 "+p.scene+" · "+p.ext;
+                        RestoreCenter.lane.execute(()->{
+                            try(RestoreFiles files=new RestoreFiles(ui)){
+                                files.request(p.ref,label);
+                                post(e,()->ui.toast("已加入恢复清单，请在电脑单独授权原片"));
+                            }catch(Exception ex){post(e,()->ui.toast("无法加入恢复清单"));}
+                        });
+                    });
                     actions.removeAllViews();
                     ui.add(actions,ui.button(p.favorite?"取消收藏":"♡ 收藏",p.favorite?ui.GOLD:ui.SURFACE,()->change(p,false,pos)));
                     ui.add(actions,ui.button(p.pinned?"解除固定":"设为代表",p.pinned?ui.MINT:ui.SURFACE,()->change(p,true,pos)));
@@ -539,6 +548,10 @@ final class Gallery {
         ui.root.addView(box,ui.layout(-1,0,1));
         recommendation=ui.text("",16,ui.MINT);ui.root.addView(recommendation);
         actions=ui.box(0);ui.root.addView(actions);
+        if(album.linked()){
+            restoreAction=ui.text("加入原片恢复清单   ＋",14,ui.MINT);
+            restoreAction.setGravity(Gravity.CENTER);restoreAction.setMinHeight(ui.dp(40));ui.root.addView(restoreAction);
+        }
         caption=ui.text("左右滑动切换，双指缩放",13,ui.DIM);ui.root.addView(caption);
         LinearLayout nav=ui.box(0);ui.root.addView(nav);
         ui.add(nav,ui.button("上一张",ui.SURFACE,()->detail(pos-1)));

@@ -32,6 +32,7 @@ public final class Review extends Activity {
     boolean foreground,busy,linked,loadingPage;
     Link link;
     Gallery gallery;
+    RestoreCenter restore;
     SendPhotos sender;
     HomeSetup setup;
     int start,total,count,selected=-1;
@@ -73,21 +74,23 @@ public final class Review extends Activity {
             v.setPadding(dp(14)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(14)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
         setContentView(root);home("");BackupJob.restore(this);
     }
+    void requestScan(){
+        if(checkSelfPermission("android.permission.CAMERA")!=PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{"android.permission.CAMERA"},5);
+        else scan();
+    }
     void home(String note){
         stopCamera();disconnect();setup=null;
         title("拾帧   /   手机选片",null);
-        state(note.isEmpty()?"本地图库   ·   0.9.2 测试版":note);
+        state(note.isEmpty()?"本地图库   ·   0.9.3 测试版":note);
         ScrollView scroll=new ScrollView(this);LinearLayout view=box(1);scroll.addView(view);root.addView(scroll,layout(-1,0,1));
         view.addView(button("我的相册   /   时间轴",MINT,()->{gallery=new Gallery(this);gallery.library();}));
         view.addView(text("旅行精选、场景和收藏，离线也能看。",13,DIM));
+        view.addView(button("原片恢复中心",SURFACE,()->{restore=new RestoreCenter(this,null);restore.history();}));
         view.addView(text("无线导入与选片",22,INK));
-        view.addView(text("01    手机与电脑连接同一可信局域网\n\n02    电脑上打开「手机互联」，选择旅行同步、离线相册或接收原片\n\n03    扫描电脑上的二维码",16,DIM));
-        view.addView(new Space(this),layout(-1,dp(22),0));
-        view.addView(button("扫码连接电脑",MINT,()->{
-            if(checkSelfPermission("android.permission.CAMERA")!=PackageManager.PERMISSION_GRANTED)
-                requestPermissions(new String[]{"android.permission.CAMERA"},5);
-            else scan();
-        }));
+        view.addView(text("01    手机与电脑连接同一可信局域网\n\n02    电脑上打开「手机互联」，选择旅行同步、原片恢复或导入\n\n03    扫描电脑上的二维码",16,DIM));
+        view.addView(new Space(this),layout(-1,dp(6),0));
+        view.addView(button("扫码连接电脑",MINT,this::requestScan));
         view.addView(new Space(this),layout(-1,dp(12),0));
         view.addView(button(BackupJob.enabled(this)?"家庭备份 · 查看状态":"家庭 Wi-Fi 自动备份",SURFACE,()->{setup=new HomeSetup(this);setup.show();}));
         view.addView(text("自动备份需单独配对和授权。手机原片始终保留。",13,DIM));
@@ -96,7 +99,7 @@ public final class Review extends Activity {
         view.addView(button("使用配对串连接",SURFACE,()->join(direct.getText().toString())));
         TextView privacy=text("隐私与开源许可",13,MINT);privacy.setGravity(Gravity.CENTER);privacy.setMinHeight(dp(46));
         privacy.setOnClickListener(v->{
-            String notice="相机仅用于本机识别二维码，不保存画面。开启家庭备份后将保存 Wi-Fi 名称、目录授权、备份记录和加密的配对信息。位置权限只用于核对 Wi-Fi 名称，不读取坐标。旅行同步可交换整本授权相册的缩略图、场景、精选和 RAW 摘要，并双向更新收藏和代表照。相册只读取主动授权的目录，并在应用内保存日期、目录索引与缩略图。移除相册可清除该副本。手机不申请全相册权限，不连接云端。配对期间的操作会写入电脑图库。使用结束后请在电脑端停止共享。\n\nZXing Core 3.5.3 · ZXing Authors\nhttps://github.com/zxing/zxing\n";
+            String notice="恢复原片需单独授权。手机保存恢复清单、进度与内容摘要，临时文件位于应用私有空间。恢复的原片可能含 GPS。相机仅用于本机识别二维码，不保存画面。开启家庭备份后将保存 Wi-Fi 名称、目录授权、备份记录和加密的配对信息。位置权限只用于核对 Wi-Fi 名称，不读取坐标。旅行同步可交换整本授权相册的缩略图、场景、精选和 RAW 摘要，并双向更新收藏和代表照。相册只读取主动授权的目录，并在应用内保存日期、目录索引与缩略图。移除相册可清除该副本。手机不申请全相册权限，不连接云端。配对期间的操作会写入电脑图库。使用结束后请在电脑端停止共享。\n\nZXing Core 3.5.3 · ZXing Authors\nhttps://github.com/zxing/zxing\n";
             try(InputStream in=getAssets().open("Apache-2.0.txt")){
                 notice+=new Scanner(in,"UTF-8").useDelimiter("\\A").next();
             }catch(Exception ignored){}
@@ -133,7 +136,7 @@ public final class Review extends Activity {
                             LuminanceSource src=new PlanarYUVLuminanceSource(bytes,sz.width,sz.height,0,0,sz.width,sz.height,false);
                             qr=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src))).getText();
                         }catch(Exception ignored){return;}
-                        if(qr.startsWith("SZ5|")||qr.startsWith("SZ6|")||qr.startsWith("SZ7|")||qr.startsWith("SZ8|")||qr.startsWith("SZ9|")||qr.startsWith("SZ10|")){stopCamera();join(qr);}
+                        if(qr.startsWith("SZ5|")||qr.startsWith("SZ6|")||qr.startsWith("SZ7|")||qr.startsWith("SZ8|")||qr.startsWith("SZ9|")||qr.startsWith("SZ10|")||qr.startsWith("SZ11|")){stopCamera();join(qr);}
                         else state("请扫描拾帧电脑端的二维码");
                     });camera.startPreview();
                 }catch(Exception ex){main.post(()->home("无法使用相机，请粘贴配对串"));}
@@ -146,12 +149,14 @@ public final class Review extends Activity {
         try{link=new Link(code);}catch(Exception e){home("配对串无效，请重新扫码");return;}
         title("正在安全连接",()->home(""));state("正在验证电脑身份…");
         if(direct!=null)direct.setText("");
+        if(link.restore){restore=new RestoreCenter(this,link);restore.receive();return;}
         if(link.gallery){gallery=new Gallery(this);gallery.receive(link);return;}
         if(link.home){setup=new HomeSetup(this);setup.pair(code.trim(),link);return;}
         if(link.upload){sender=new SendPhotos(this,link);sender.pair();return;}
         start=count=0;selected=-1;linked=false;load(true);
     }
     void disconnect(){
+        if(restore!=null){restore.close();restore=null;}
         if(gallery!=null){gallery.close();gallery=null;}
         if(sender!=null){sender.stop();sender=null;}
         main.removeCallbacks(poll);busy=false;loadingPage=false;linked=false;
@@ -282,6 +287,7 @@ public final class Review extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,android.content.Intent data){
         super.onActivityResult(request,result,data);
+        if(request==RestoreCenter.PICK){if(restore!=null&&result==RESULT_OK&&data!=null)restore.confirm(data.getData());return;}
         if(request==Gallery.PICK&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             if(gallery==null)gallery=new Gallery(this);
             gallery.add(data.getData());return;
@@ -290,6 +296,7 @@ public final class Review extends Activity {
         if(sender!=null&&result==RESULT_OK&&data!=null)sender.selected(request,data);
     }
     @Override public void onBackPressed(){
+        if(restore!=null){restore.back();return;}
         if(gallery!=null){gallery.back();return;}
         if(setup!=null){home("");return;}
         if(sender!=null){sender.back();return;}

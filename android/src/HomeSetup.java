@@ -146,7 +146,10 @@ final class HomeSetup {
         });
     }
     void settings(){ui.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ui.getPackageName())));}
-    void folder(Intent data){tree=data.getData();show();}
+    void folder(Intent data){
+        if(RestoreFiles.reserved(ui,data.getData())){ui.toast("请另选备份目录，恢复副本不会重复上传");return;}
+        tree=data.getData();show();
+    }
     void enable(){
         if(!trusted&&(!network.equals(BackupJob.wifi(ui))||!BackupJob.background(ui))||BackupJob.wireless(ui)==null){show();return;}
         try{

@@ -70,7 +70,7 @@ namespace Shizhen {
       var last=sharing;sharing=null;
       if(last!=null){last.Dispose();Send(new{type="sync",action="ended"});}
     }
-    object BeginSharing(Dictionary<string,string> m){
+    object BeginSharing(Dictionary<string,string> m,RestoreEntry[] restore=null){
       if(busy||sharing!=null&&!sharing.Stopped)throw new IOException("请先停止当前连接或导入");
       var net=SyncSession.Networks().FirstOrDefault(p=>p.ip==m["ip"]);
       if(net==null)throw new IOException("找不到所选局域网，请重新连接 Wi-Fi。");
@@ -81,14 +81,15 @@ namespace Shizhen {
         box=new Inbox(parent);
       }
       SyncSession session=null;
-      session=new SyncSession(catalog,net,box==null?m["ids"].Split(','):new string[0],box==null?m["labels"].Split(','):new string[0],(a,id,mark)=>{
+      session=new SyncSession(catalog,net,box==null&&restore==null?m["ids"].Split(','):new string[0],box==null&&restore==null?m["labels"].Split(','):new string[0],(a,id,mark)=>{
         try{BeginInvoke(new Action(async ()=>{
           if(IsDisposed)return;
           if(box!=null&&(a=="delivered"||a=="expired")){await FinishPhone(session);return;}
           if(session==sharing||a=="remote")Send(new{type="sync",action=a,id=id,mark=mark,stats=box==null?null:box.Stats()});
         }));}catch(InvalidOperationException){}
-      },box,null,m["op"]=="gallery"||m["op"]=="journey"?m["albumName"]:null,m["op"]=="journey"?m["key"]:null);
+      },box,null,m["op"]=="gallery"||m["op"]=="journey"?m["albumName"]:null,m["op"]=="journey"?m["key"]:null,restore);
       sharing=session;
+      if(restore!=null)return new{code=session.code,count=restore.Length};
       if(box!=null)return new{code=session.code,root=box.root};
       return session.code;
     }
@@ -107,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.2  ·  本地智能选片";
+      Text="拾帧 0.9.3  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -299,6 +300,16 @@ namespace Shizhen {
                 case "tray":case "startup":case "homeInfo":case "homeStart":case "homeOff":case "homePause":case "homeResume":case "homeAck":reply=HomeAction(data);break;
                 case "homeImport":reply=await HomeImport();break;
                 case "nets":reply=SyncSession.Networks();break;
+                case "restorePhone":{
+                  string root=null;
+                  if(data["source"]=="home"){
+                    if(homeStore.record==null||!homeStore.Exists)throw new IOException("尚未设置家庭备份");
+                    root=Path.Combine(homeStore.record.parent,"拾帧手机原片");
+                  }
+                  var requested=root==null?data["ids"].Split(','):null;
+                  var files=await Task.Run(()=>catalog.RecoveryList(requested,root));
+                  reply=BeginSharing(data,files);break;
+                }
                 case "journey":case "gallery":case "receive":case "share":reply=BeginSharing(data);break;
                 case "finishPhone":await FinishPhone(sharing);reply=true;break;
                 case "stopSharing":EndSharing();reply=true;break;

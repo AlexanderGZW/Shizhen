@@ -848,6 +848,7 @@ let session = null,
   copyActive = false;
 function chosen(key) {
   if (key === 'scope') return subset;
+  if (key === 'favorites') return rows.filter((p) => p.favorite);
   if (key === 'picks') return rows.filter((p) => p.feature);
   if (key === 'review') return rows.filter((p) => status(p) === 'review');
   if (key === 'manual') return rows.filter((p) => p.mark === 'keep');
@@ -857,6 +858,7 @@ function chosen(key) {
 function scopeSelect(forPhone) {
   const names = {
     scope: '当前筛选',
+    favorites: '我的收藏',
     picks: '旅行精选',
     review: '待复核',
     manual: '手动入选',
@@ -896,7 +898,7 @@ function liveState() {
   if (!session) return;
   const connected = session.paired;
   modal(
-    session.trip ? '旅行同步 · 整本相册' : session.gallery ? '离线相册 · 只读分享' : connected ? '手机互联 · 已配对' : '使用拾帧安卓版扫码',
+    session.restore ? '恢复原片到手机' : session.trip ? '旅行同步 · 整本相册' : session.gallery ? '离线相册 · 只读分享' : connected ? '手机互联 · 已配对' : '使用拾帧安卓版扫码',
     '<div id="liveCard">' +
       (connected
         ? '<div class="linkStatus">' +
@@ -912,11 +914,12 @@ function liveState() {
       ' · ' +
       (connected ? '仅此手机可重连' : '二维码仅供本人使用，2 分钟内有效') +
       '</p></div>' +
+      (session.restore ? '<p>已授权的手机可以保存这些原片，包含可能存在的位置和拍摄信息。停止共享将阻止继续读取，不会删除已保存的副本。</p>' : '') +
       (connected
-        ? session.trip ? '<p>手机可保存整本相册的缩略图、日期和场景结果，也可同步收藏和代表照。完成后停止共享。已保存的副本由手机管理。</p>' : session.gallery ? '<p>手机可保存这批照片的缩略图和日期。停止共享后不能继续下载，已保存的副本需在手机移除。</p>' : '<p>电脑和手机可以同时选片。手机显示缩略图，手动标记保存在电脑。结束共享后需重新配对。</p>'
+        ? session.restore ? '<p>在手机上选择照片并确认恢复目录，完成后请停止共享。</p>' : session.trip ? '<p>手机可保存整本相册的缩略图、日期和场景结果，也可同步收藏和代表照。完成后停止共享。已保存的副本由手机管理。</p>' : session.gallery ? '<p>手机可保存这批照片的缩略图和日期。停止共享后不能继续下载，已保存的副本需在手机移除。</p>' : '<p>电脑和手机可以同时选片。手机显示缩略图，手动标记保存在电脑。结束共享后需重新配对。</p>'
         : '<p>请将手机和电脑接入同一可信局域网。在手机上打开拾帧，点「扫码连接电脑」。如防火墙询问，仅允许专用网络。</p><details><summary>相机不可用时查看配对串</summary><p>此串含临时凭据，仅通过可信方式交给自己的设备。</p><input readonly id="pairText" type="text" aria-label="临时配对串"></details>'),
     btn('unlink', '停止共享', 'CircleStop', 'btn danger') +
-      btn('close', session.trip ? '返回相册' : session.gallery ? '后台等待' : connected ? '开始选片' : '后台等待', '', 'btn prime'),
+      btn('close', session.restore || session.trip ? '返回相册' : session.gallery ? '后台等待' : connected ? '开始选片' : '后台等待', '', 'btn prime'),
   );
   if (connected) return;
   const code = qrcode(0, 'M');
@@ -954,7 +957,7 @@ function homePanel() {
   const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.2 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.3 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
       home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
@@ -1008,6 +1011,7 @@ async function mobilePanel() {
       networks.map((n) => '<option value="' + esc(n.ip) + '">' + esc(n.label) + '</option>').join('') +
       '</select></label>' +
       homeButton() +
+      (home.paired || album !== 'demo' ? btn('restorePanel', '恢复原片到手机', 'Download', 'btn wide') : '') +
       (album !== '*' && album !== 'demo' ? '<h3>旅行同步</h3><p>授权整本「' + esc(titleOf(album)) + '」共 ' + rows.filter((p) => !p.fail).length +
         ' 张。手机可保存离线缩略图、日期、格式、RAW 摘要和场景精选，双方可改收藏和代表照。不会传输电脑原片。</p>' +
         btn('trip', '同步整本旅行相册', 'Sparkles', 'btn prime wide') : '<p>请打开具体相册，再使用旅行同步。</p>') +
@@ -1024,6 +1028,41 @@ async function mobilePanel() {
       '<div class="tip">仅在可信局域网使用，临时共享最长两小时。</div>',
     btn('close', '取消'),
   );
+}
+function restorePanel() {
+  const ip = $('lanIp').value;
+  const valid = album !== 'demo';
+  const scopes = valid ? {scope:'当前筛选', picks:'旅行精选', favorites:'我的收藏', keep:'已入选', all:'整本相册'} : {};
+  const options = Object.entries(scopes).map(([key, title]) =>
+    '<option value="' + key + '">' + title + ' · ' + chosen(key).filter(p => !p.fail).length + ' 张</option>').join('');
+  modal('授权手机恢复原片',
+    '<p>仅对本次配对的手机开放以下范围。允许获取文件名、内容摘要和完整原片，原片可能含有 GPS 和拍摄信息。</p>' +
+    '<label class="inputlabel">原片来源<select id="restoreScope">' + options +
+    (home.paired ? '<option value="home">家庭备份 · 当前接收目录全部有摘要的记录</option>' : '') + '</select></label>' +
+    '<p>相册仅开放完整分析且已有校验值的照片。家庭备份可以找回尚未完成分析的原片。每张上限 200 MiB，缺失或变更的文件无法恢复。</p>' +
+    '<p>扫码前确认授权范围，二维码仅供本人使用。此操作不会删除或移动电脑原片。</p>',
+    btn('mobile', '返回') + btn('grantRestore', '生成原片恢复码', 'Download', 'btn prime'));
+  $('restoreScope').dataset.ip = ip;
+}
+async function grantRestore() {
+  if (connecting || session) return;
+  const source = $('restoreScope').value, ip = $('restoreScope').dataset.ip;
+  const ids = source === 'home' ? '' : chosen(source).filter(p => !p.fail).map(p => p.id).join(',');
+  if (source !== 'home' && !ids) return notify('当前范围没有可恢复的照片');
+  connecting = true;
+  try {
+    modal('正在核对授权范围', '<p>正在准备原片清单，关闭此窗口可取消授权。</p>', btn('close','取消授权'));
+    const prompt = dialog.firstElementChild;
+    const {code,count} = await db('restorePhone',{source,ip,ids});
+    if (!dialog.open || prompt !== dialog.firstElementChild) {
+      await db('stopSharing',{});
+      return;
+    }
+    session = {code,ip,count,restore:true,paired:false,online:false};
+    liveState();side();header();
+  } catch (e) {
+    modal('无法授权原片', '<p>'+esc(e.message)+'</p>',btn('mobile','返回'));
+  } finally { connecting = false; }
 }
 function statsText(s = {}) {
   return '新增 ' + (s.saved || 0) + ' 张 · 已有 ' + (s.skipped || 0) + ' 张 · 异常 ' + (s.errors || 0) + ' 次';
@@ -1051,7 +1090,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.9.2，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.9.3，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1340,7 +1379,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.2</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.3</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1538,6 +1577,8 @@ document.addEventListener('click', async (e) => {
       await changeHome(a);break;
     case 'homeForget':
       modal('解除家庭备份配对？','<p>电脑将停止接收并清除配对，保留本地接收记录。已保存的原片不会删除。请在手机端也关闭自动备份。</p>',btn('homePanel','取消')+btn('homeOff','确认解除','','btn danger'));break;
+    case 'restorePanel':restorePanel();break;
+    case 'grantRestore':await grantRestore();break;
     case 'mobile':
       await mobilePanel();
       break;

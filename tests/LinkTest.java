@@ -46,6 +46,36 @@ public class LinkTest{
   public static void main(String[] args)throws Exception{
     Scanner input=new Scanner(System.in);
     String code=input.nextLine();String[] fields=code.split("\\|");
+    if(!code.startsWith("SZ11|"))deny("SZ11"+code.substring(code.indexOf('|')));
+    if(code.startsWith("SZ11|")){
+      deny(code.replace("SZ11|","SZ10|"));
+      Link r=new Link(code);
+      verify(r.connect().contains("\"protocol\":11"));
+      String list=r.call("LIST 0");
+      verify(list.contains("recovery.jpg")&&!list.contains("ShizhenSync-")&&!list.contains("privatePhoto"));
+      deny(code);
+      byte[] data=new byte[524288+123];
+      for(int i=0;i<data.length;i++)data[i]=(byte)(i%251);
+      String hash=open("recovery.jpg",data).split(" ")[1];
+      for(String cmd:new String[]{"LIST -1","READ 0","FETCH 1 0 "+hash,"FETCH 0 -1 "+hash,"FETCH 0 999999 "+hash,"FETCH 0 0 bogus","EDIT 0 F 0 1"}){
+        try{r.call(cmd);throw new AssertionError("invalid restore command");}catch(IOException expected){}
+        r.connect();
+      }
+      verify(r.call("FETCH 0 0 "+hash).contains("ready"));
+      byte[] head=Arrays.copyOf(data,524288),tail=Arrays.copyOfRange(data,524288,data.length);
+      String first=r.call("READ 0");
+      String prefix=Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(head));
+      verify(first.contains("\"block\":\""+Base64.getEncoder().encodeToString(head)+"\"")&&first.contains("\"check\":\""+prefix+"\""));
+      r.disconnect();r.connect();
+      verify(r.call("FETCH 0 524288 "+hash).contains("\"prefix\":\""+prefix+"\""));
+      verify(r.call("READ 524288").contains("\"block\":\""+Base64.getEncoder().encodeToString(tail)+"\""));
+      r.disconnect();
+      System.out.println("resumed");verify(input.nextLine().equals("modified"));
+      r.connect();
+      verify(r.call("FETCH 0 0 "+hash).contains("changed"));
+      verify(r.call("CLOSE").contains("closed"));r.close();
+      System.out.println("verified");return;
+    }
     if(code.startsWith("SZ10|")){
       deny(code.replace("SZ10|","SZ9|"));
       Link trip=new Link(code);
@@ -73,7 +103,7 @@ public class LinkTest{
       verify(dates.contains("20240301123500:1:CR2")&&tiles.contains("YWJj"));
       verify(!(dates+tiles).contains("abc123")&&!(dates+tiles).contains("privatePhoto"));
       deny(code);
-      for(String cmd:new String[]{"EDIT 0 F 0 1","MOMENTS 0","M 0 review keep","TILES 1","DATES -1","P 0","TILES 0 extra"}){
+      for(String cmd:new String[]{"LIST 0","READ 0","EDIT 0 F 0 1","MOMENTS 0","M 0 review keep","TILES 1","DATES -1","P 0","TILES 0 extra"}){
         try{album.call(cmd);throw new AssertionError("out of scope");}catch(IOException expected){}
         album.connect();
       }

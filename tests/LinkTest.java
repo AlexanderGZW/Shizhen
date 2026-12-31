@@ -16,6 +16,10 @@ public class LinkTest{
     String cmd=open("同名.jpg",b);
     verify(sender.call(open("../escape.jpg",b)).contains("type"));
     verify(sender.call(open("file.exe",b)).contains("type"));
+    // A local read failure can leave a file open. The next healthy file
+    // must be accepted on the same connection without losing this prefix.
+    verify(sender.call(open("同名.jpg",Arrays.copyOf(b,321))).contains("\"offset\":0"));
+    verify(sender.send("BLOCK 0 16",b,16).contains("\"offset\":16"));
     verify(sender.call(cmd).contains("\"offset\":0"));
     verify(sender.send("BLOCK 0 524288",b,524288).contains("\"offset\":524288"));
     sender.disconnect();Thread.sleep(500);sender.connect();
@@ -25,9 +29,9 @@ public class LinkTest{
     verify(sender.call(open("renamed.jpg",b)).contains("duplicate"));
     b=Arrays.copyOfRange(b,0,321);
     cmd=open("同名.jpg",b);
-    verify(sender.call(cmd).contains("ready"));
+    verify(sender.call(cmd).contains("\"offset\":16"));
     b[30]^=1;
-    verify(sender.send("BLOCK 0 321",b,321).contains("ok"));
+    verify(sender.send("BLOCK 16 305",Arrays.copyOfRange(b,16,321),305).contains("ok"));
     verify(sender.call("SEAL").contains("hash"));
     b[30]^=1;
     verify(sender.call(cmd).contains("\"offset\":0"));

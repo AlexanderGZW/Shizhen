@@ -23,6 +23,7 @@ final class Ledger implements AutoCloseable {
     static final String REPAIR="UPDATE tasks SET state='pending',retry=0,attempts=0,reason='' WHERE seen=? AND state IN ('missing','error','retry')";
     static final String AUDIT="UPDATE tasks SET state='audit',retry=0,attempts=0,reason='' WHERE seen=? AND state IN ('ok','missing','probe','audit')";
     static final String FAIL="UPDATE tasks SET attempts=attempts+1,state=?,reason=?,updated=?,retry=?+MIN(21600000,60000*(1 << MIN(attempts,9))) WHERE uri=?";
+    static final String NEXT_RETRY="SELECT MIN(retry) FROM tasks WHERE seen=? AND state='retry' AND retry>0";
     final SQLiteDatabase db;
     final Context app;
     long generation;
@@ -85,6 +86,13 @@ final class Ledger implements AutoCloseable {
         }
     }
     Cursor next(boolean checking){return db.rawQuery(checking?NEXT_CHECK:NEXT,new String[]{""+generation,""+System.currentTimeMillis()});}
+    long retryAt(boolean checking){
+        // A read-only audit must never launch an upload as its follow-up.
+        if(checking)return 0;
+        try(Cursor cur=db.rawQuery(NEXT_RETRY,new String[]{""+generation})){
+            return cur.moveToFirst()&&!cur.isNull(0)?cur.getLong(0):0;
+        }
+    }
     void complete(SendPhotos.Item it){exec(OK,it.hash,it.size,System.currentTimeMillis(),it.uri.toString());}
     void error(SendPhotos.Item it,String state,String why,boolean temporary){
         long t=System.currentTimeMillis();

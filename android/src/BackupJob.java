@@ -200,7 +200,8 @@ public final class BackupJob extends JobService {
                         SharedPreferences p=prefs(this);
                         if(!enabled(this)||p.getBoolean("paused",false))return;
                         int failures=BackupPolicy.interruptions(p.getInt("interruptions",0),retry);
-                        long delay=BackupPolicy.delay(p.getBoolean("requested",false),r.more,failures);
+                        long delay=BackupPolicy.delay(p.getBoolean("requested",false),r.more,failures,
+                            r.retryAt,System.currentTimeMillis());
                         SharedPreferences.Editor edit=p.edit().remove("requested").putInt("interruptions",failures);
                         if(delay!=BackupPolicy.NONE){
                             if(plan(this,ONCE,delay))edit.putLong("nextDelay",delay);
@@ -234,6 +235,7 @@ public final class BackupJob extends JobService {
         volatile Link link;
         Network net;String ssid;
         long nextCheck;
+        long retryAt;
         boolean more;
         Run(BackupJob context,JobParameters j){service=context;c=context.getApplicationContext();p=prefs(c);job=j;}
         void cancel(){cancelled=true;Link l=link;if(l!=null)new Thread(l::close).start();}
@@ -359,7 +361,11 @@ public final class BackupJob extends JobService {
                                 return false;
                             }
                             if(l.recent>0)more=true;
-                            status(l.count("state<>'ok'")>0?"有未完成项，请查看详情":l.recent>0?"等待新照片写入稳定":"检查完成 · 无新增");
+                            else retryAt=l.retryAt(checking);
+                            int missing=l.count("state='missing'");
+                            if(missing>0)status("有 "+missing+" 张副本缺失或变更 · 确认后才会补传");
+                            else if(retryAt>0)status("部分照片等待自动重试，请查看详情");
+                            else status(l.count("state<>'ok'")>0?"有未完成项，请查看详情":l.recent>0?"等待新照片写入稳定":"检查完成 · 无新增");
                             return false;
                         }
                         status("正在连接已配对电脑");
@@ -396,16 +402,15 @@ public final class BackupJob extends JobService {
                                             sender.upload(it,buffer);
                                         }
                                         guard();
-                                        if(cur.getLong(2)>0&&cur.getLong(2)!=it.size)throw new SendPhotos.Rejected("文件已改变");
                                         l.complete(it);
                                         if(!verify&&!cancelled)p.edit().putString("lastSaved",time()).apply();
                                     }catch(SendPhotos.Rejected e){
+                                        if(cancelled)throw new Halt();
                                         String why=e.getMessage();
-                                        boolean disk=why.contains("空间")||why.contains("写入")||why.contains("上限");
-                                        boolean temporary=disk||why.contains("读取")||why.contains("改变")||why.contains("校验");
                                         sender.errors++;
-                                        l.error(it,state,why,temporary);
-                                        if(disk)return unavailable("电脑存储或接收受限",why+" · 已停止本批",false);
+                                        l.error(it,state,why,e.kind!=SendPhotos.Failure.PERMANENT);
+                                        if(e.kind==SendPhotos.Failure.STORAGE)
+                                            return unavailable("电脑存储或接收受限",why+" · 已停止本批",false);
                                     }
                                 }while(cur.moveToNext());
                             }
@@ -415,10 +420,13 @@ public final class BackupJob extends JobService {
                         if(checking&&!more){
                             boolean complete=audit&&sender.errors==0&&l.count("state IN ('audit','probe','error')")==0;
                             finishCheck(complete);
-                            status(complete?"副本核对完成 · 未上传照片":"核对未全部完成，请查看详情");
+                            int missing=l.count("state='missing'");
+                            status(!complete?"核对未全部完成，请查看详情":missing>0?
+                                "核对发现 "+missing+" 张副本缺失或变更 · 未上传照片":"副本核对完成 · 未上传照片");
                         }else status(more?"本批进度已保存，等待续传":"本轮完成 · "+sender.summary());
                         if(sender.errors>0)event("文件处理失败 "+sender.errors+" 张");
                         if(!checking&&l.recent>0)more=true;
+                        if(!more)retryAt=l.retryAt(checking);
                         return false;
                     }finally{
                         if(!cancelled){

@@ -29,11 +29,15 @@ public final class BackupPolicyTest {
         int failures=0;
         for(long delay:new long[]{60000,120000,240000,480000,-1,-1}){
             failures=BackupPolicy.interruptions(failures,true);
-            check(BackupPolicy.delay(false,false,failures)==delay);
+            check(BackupPolicy.delay(false,false,failures,8000,1000)==delay);
         }
-        check(BackupPolicy.delay(false,false,BackupPolicy.interruptions(failures,false))==BackupPolicy.NONE);
-        check(BackupPolicy.delay(false,true,0)==12000);
-        check(BackupPolicy.delay(true,true,1)==0);
-        System.out.println("PASS | verify-only retries, bounded network backoff and coalesced backup actions");
+        check(BackupPolicy.delay(false,false,BackupPolicy.interruptions(failures,false),0,1000)==BackupPolicy.NONE);
+        check(BackupPolicy.delay(false,true,0,61000,1000)==12000);
+        check(BackupPolicy.delay(true,true,1,61000,1000)==0);
+        check(BackupPolicy.delay(false,false,0,61000,1000)==60000);
+        check(BackupPolicy.delay(false,false,0,61000,54000)==12000);
+        check(BackupPolicy.delay(false,false,0,61000,61001)==12000);
+        check(BackupPolicy.delay(false,false,0,901000,1000)==BackupPolicy.NONE);
+        System.out.println("PASS | verify-only retries, file retry deadlines, bounded network backoff and coalesced backup actions");
     }
 }

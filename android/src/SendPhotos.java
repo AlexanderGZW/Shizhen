@@ -35,7 +35,34 @@ final class SendPhotos {
     static class Item {
         Uri uri;String name,hash;long size,modified;
     }
-    static class Rejected extends Exception{Rejected(String reason){super(reason);}}
+    enum Failure { PERMANENT, TEMPORARY, STORAGE }
+    static class Rejected extends Exception{
+        final Failure kind;
+        Rejected(String reason){this(reason,Failure.PERMANENT);}
+        Rejected(String reason,Failure kind){super(reason);this.kind=kind;}
+    }
+    // Only catch provider errors around the source stream. A failed BLOCK
+    // or cancellation must interrupt the session, not just this photo.
+    static final class PhotoInput implements AutoCloseable {
+        final InputStream in;
+        PhotoInput(InputStream in){this.in=in;}
+        Rejected unreadable(){return new Rejected("读取原片失败",Failure.TEMPORARY);}
+        int read(byte[] buffer,int off,int len)throws Rejected{
+            try{
+                int n=in.read(buffer,off,len);
+                if(n==0)throw unreadable();
+                return n;
+            }catch(IOException|SecurityException e){throw unreadable();}
+        }
+        long skip(long bytes)throws Rejected{
+            try{return in.skip(bytes);}
+            catch(IOException|SecurityException e){throw unreadable();}
+        }
+        public void close()throws Rejected{
+            try{in.close();}
+            catch(IOException|SecurityException e){throw unreadable();}
+        }
+    }
     Runnable guard;
     java.util.function.LongConsumer progressUpdate;
     SendPhotos(ContentResolver source,Link peer,Runnable check){ui=null;link=peer;resolver=source;guard=check;}
@@ -139,16 +166,19 @@ final class SendPhotos {
     void check()throws InterruptedIOException{if(guard!=null)guard.run();if(paused||stopped)throw new InterruptedIOException();}
     InputStream open(Item it)throws Rejected{
         try{InputStream in=resolver.openInputStream(it.uri);if(in!=null)return in;}catch(Exception ignored){}
-        throw new Rejected("无法读取手机文件");
+        throw new Rejected("无法读取手机文件",Failure.TEMPORARY);
     }
     void fingerprint(Item it,byte[] buffer)throws Exception{
         long size=0;MessageDigest sha=MessageDigest.getInstance("SHA-256");
-        try(InputStream in=open(it)){
+        try(PhotoInput in=new PhotoInput(open(it))){
             int r;
-            while((r=in.read(buffer))!=-1){
+            while((r=in.read(buffer,0,buffer.length))!=-1){
                 check();size+=r;if(size>MAX)throw new Rejected("超过 200 MiB");sha.update(buffer,0,r);
             }
-        }catch(InterruptedIOException e){throw e;}catch(IOException e){throw new Rejected("读取原片失败");}
+        }
+        // A provider can signal EOF early without throwing. Never offer
+        // or check a prefix when the source reported a known length.
+        if(it.size>0&&it.size!=size)throw new Rejected("文件已改变",Failure.TEMPORARY);
         if(size<16)throw new Rejected("文件过小");
         StringBuilder hex=new StringBuilder();
         for(byte b:sha.digest()){hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));}
@@ -162,11 +192,11 @@ final class SendPhotos {
     String summary(){return "新增 "+newFiles+" 张   ·   已有 "+existing+" 张   ·   失败 "+errors+" 张";}
     String result(JSONObject reply)throws Exception{
         String s=reply.getString("status");
-        if(s.equals("space"))throw new Rejected("电脑剩余空间不足");
-        if(s.equals("storage"))throw new Rejected("电脑无法写入文件");
+        if(s.equals("space"))throw new Rejected("电脑剩余空间不足",Failure.STORAGE);
+        if(s.equals("storage"))throw new Rejected("电脑无法写入文件",Failure.STORAGE);
         if(s.equals("type"))throw new Rejected("图片格式或文件名不支持");
-        if(s.equals("hash"))throw new Rejected("文件内容校验失败");
-        if(s.equals("limit"))throw new Rejected("已达到接收上限");
+        if(s.equals("hash"))throw new Rejected("文件内容校验失败",Failure.TEMPORARY);
+        if(s.equals("limit"))throw new Rejected("已达到接收上限",Failure.STORAGE);
         return s;
     }
     void upload(Item it,byte[] buffer)throws Exception{
@@ -180,29 +210,38 @@ final class SendPhotos {
         if(!status.equals("ready"))throw new IOException();
         long offset=reply.getLong("offset");
         if(offset<0||offset>it.size)throw new IOException();
+        sendBody(it,buffer,offset,open(it));
+        check();
+        if(!result(new JSONObject(link.call("SEAL"))).equals("saved"))throw new IOException();
+        newFiles++;
+    }
+    void sendBody(Item it,byte[] buffer,long offset,InputStream source)throws Exception{
         boolean resumed=offset>0;
-        try(InputStream in=open(it)){
+        try(PhotoInput in=new PhotoInput(source)){
             long skip=offset;
             while(skip>0){
                 check();long n=in.skip(skip);
                 if(n<=0)n=in.read(buffer,0,(int)Math.min(skip,buffer.length));
-                if(n<=0)throw new Rejected("文件已改变");
+                if(n<=0||n>skip)throw new Rejected("文件已改变",Failure.TEMPORARY);
                 skip-=n;
             }
             while(offset<it.size){
                 check();
                 int needed=(int)Math.min(it.size-offset,buffer.length),n=0;
-                while(n<needed){int r=in.read(buffer,n,needed-n);if(r<=0)throw new Rejected("文件已改变");n+=r;}
+                while(n<needed){
+                    int r=in.read(buffer,n,needed-n);
+                    if(r<0)throw new Rejected("文件已改变",Failure.TEMPORARY);
+                    n+=r;
+                }
                 JSONObject ack=new JSONObject(link.send("BLOCK "+offset+" "+n,buffer,n));
                 offset+=n;
                 if(!result(ack).equals("ok")||ack.getLong("offset")!=offset)throw new IOException();
                 if(progressUpdate!=null&&(offset%(4L*1024*1024)==0||offset==it.size))progressUpdate.accept(offset);
                 int pct=(int)(offset*100/it.size);update((resumed?"断点续传":"正在发送")+" · "+pct+"%",pct);
             }
+            check();
+            if(in.read(buffer,0,1)!=-1)throw new Rejected("文件已改变",Failure.TEMPORARY);
         }
-        check();
-        if(!result(new JSONObject(link.call("SEAL"))).equals("saved"))throw new IOException();
-        newFiles++;
     }
     void start(){
         if(sending)return;

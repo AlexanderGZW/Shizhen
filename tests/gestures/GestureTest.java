@@ -44,7 +44,8 @@ public final class GestureTest extends Instrumentation {
             detailCheck();
             editCheck();
             if(failures.length()>0)throw new AssertionError(failures.toString());
-            result.putString("stream","PASS | Android grid focal item, pinch, pan, page reuse and favorite invalidation");
+            BackupQueueCheck.run(getTargetContext());
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures and backup retries");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));

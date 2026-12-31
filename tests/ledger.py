@@ -79,3 +79,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [row[0] for row in check_db.execute(sql['NEXT'],(group,1200))]==['new']
     check_db.close()
 print("PASS | audit restart with 385 checks and an independent pending upload")
+
+# The first photo fails partway through its second read. Let its sibling
+# run immediately and ignore older directory generations and audit retries.
+with sqlite3.connect(':memory:') as queue:
+    queue.execute(sql['CREATE'])
+    for uri, group in [('bad',8), ('good',8), ('stale',7), ('check',8)]:
+        queue.execute(sql['ADD'],(uri,'item.jpg',32,1,group))
+    queue.execute("UPDATE tasks SET state='sending' WHERE uri='bad'")
+    assert queue.execute(sql['NEXT'],(8,0)).fetchone()[0]=='bad'
+    for uri, state, now in [('stale','retry',1), ('check','audit',2), ('bad','retry',5000)]:
+        queue.execute(sql['FAIL'],(state,'unavailable',now,now,uri))
+    assert queue.execute(sql['NEXT_RETRY'],(8,)).fetchone()[0]==65000
+    assert [r[0] for r in queue.execute(sql['NEXT'],(8,5000))]==['good']
+    queue.execute(sql['OK'],('a'*64,32,5000,'good'))
+    assert not any(r[0]=='bad' for r in queue.execute(sql['NEXT'],(8,64999)))
+    assert any(r[0]=='bad' for r in queue.execute(sql['NEXT'],(8,65000)))
+    queue.execute(sql['OK'],('b'*64,32,65001,'bad'))
+    assert queue.execute(sql['NEXT_RETRY'],(8,)).fetchone()[0] is None
+print("PASS | a failed source yields to healthy files, retries respect scan scope and deadlines")

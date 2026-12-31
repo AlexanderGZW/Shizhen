@@ -1,5 +1,7 @@
 # 拾帧 iPhone 预览版 0.1
 
+[Windows 签名助手与 TestFlight 分步教程](TestFlight.md)
+
 这是 iOS 16 及以上的原生 UIKit 工程，使用 .NET 10 for iOS，兼容 Windows v0.9.3。不需要修改现有电脑图库、Android 客户端或家庭备份配对。此分支只实现前台原片互传。尚未完成实体 iPhone 验证、商用签名和上架准备。
 
 ## 局域网互传

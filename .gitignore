@@ -40,3 +40,16 @@ Thumbs.db
 *.ipa
 *.mobileprovision
 *.csproj.user
+/tools/AppleSetup/bin/
+/tools/AppleSetup/obj/
+__pycache__/
+*.certSigningRequest
+*.csr
+*.cer
+*.p8
+*.p7b
+*.mobiledevice
+*.keychain-db
+*.provisionprofile
+*.xcarchive/
+*.secrets

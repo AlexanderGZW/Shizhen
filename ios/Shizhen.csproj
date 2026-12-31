@@ -7,6 +7,7 @@
     <ApplicationTitle>拾帧</ApplicationTitle>
     <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
+    <AppIcon>AppIcon</AppIcon>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>

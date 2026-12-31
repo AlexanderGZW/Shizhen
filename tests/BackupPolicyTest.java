@@ -5,6 +5,12 @@ public final class BackupPolicyTest {
         if(!condition)throw new AssertionError("Unexpected backup transition");
     }
     public static void main(String[] args){
+        check(BackupPolicy.checkOnly(true,false,false));   // initial explicit audit
+        check(BackupPolicy.checkOnly(false,true,false));   // retry or next page
+        check(BackupPolicy.checkOnly(true,true,false));    // explicit restart
+        check(!BackupPolicy.checkOnly(false,true,true));   // confirmed repair
+        check(!BackupPolicy.checkOnly(false,false,false)); // ordinary backup
+        check(BackupPolicy.checkOnly(true,true,true));     // mixed legacy flags
         for(String state:new String[]{"audit","probe"}){
             String next=state;
             for(int i=0;i<10;i++){

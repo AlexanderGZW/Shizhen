@@ -63,6 +63,7 @@ export function encode(p) {
     hash: p.hash,
     failed: !!p.fail,
     invalid: !!p.invalid,
+    changed: !!p.changed,
     preview: !!p.preview,
     miss: !!(p.noFace || p.noScene),
   };

@@ -71,6 +71,9 @@ namespace Shizhen {
       Exec("CREATE TABLE IF NOT EXISTS analysis(token TEXT PRIMARY KEY,meta TEXT NOT NULL,quality INTEGER NOT NULL)");
       Exec("CREATE TABLE IF NOT EXISTS thumbs(token TEXT PRIMARY KEY REFERENCES analysis ON DELETE CASCADE,image BLOB)");
       Exec("CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY REFERENCES sources,album TEXT,title TEXT,mark TEXT,token TEXT REFERENCES analysis)");
+      // While the source is unreadable, keep the digest behind its manual
+      // decisions separately. This table must never grant access to bytes.
+      Exec("CREATE TABLE IF NOT EXISTS priorContent(id TEXT PRIMARY KEY REFERENCES photos ON DELETE CASCADE,digest TEXT NOT NULL)");
       Exec("CREATE TABLE IF NOT EXISTS story(id TEXT PRIMARY KEY REFERENCES photos ON DELETE CASCADE,f INTEGER DEFAULT 0,fv INTEGER DEFAULT 0,p INTEGER DEFAULT 0,pv INTEGER DEFAULT 0)");
       if(Get("storyLibrary")==null)Put("storyLibrary",Guid.NewGuid().ToString("N"));
       Exec("CREATE INDEX IF NOT EXISTS ix_album ON photos(album,id)");
@@ -79,12 +82,20 @@ namespace Shizhen {
       Exec("CREATE TABLE IF NOT EXISTS queue(pos INTEGER PRIMARY KEY,id TEXT UNIQUE REFERENCES sources)");
       // Retain thumbnail, story and manual decisions. A full analysis from a
       // decoder without structure checks must not authorize a restore/export.
-      if(Get("integrity96")==null)Transaction(()=>{
+      bool alreadyChecked=Get("integrity96")!=null;
+      if(!alreadyChecked)Transaction(()=>{
         var formats=Originals.Extensions.Concat(new[]{".jpg",".jpeg",".jfif"});
         var affected=String.Join(" OR ",formats.Select(x=>"s.pathkey LIKE '%"+x+"'"));
         Exec("UPDATE analysis SET quality=-1 WHERE quality=2 AND (instr(meta,'\"detectedFormat\":\"HEIC\"')>0 "+
              "OR token IN (SELECT p.token FROM photos p JOIN sources s USING(id) WHERE "+affected+"))");
         Put("integrity96","done");
+      });
+      if(Get("sourceScope96")==null)Transaction(()=>{
+        // v0.9.6 tracked eligibility only on the shared digest. We cannot
+        // infer which paths were rechecked. Quarantine ambiguous groups once.
+        if(alreadyChecked)Exec("UPDATE analysis SET quality=-1 WHERE quality=2 AND token IN "+
+          "(SELECT token FROM photos GROUP BY token HAVING count(*)>1)");
+        Put("sourceScope96","done");
       });
       if(Get("legacy")==null&&File.Exists(registry)){
         var entries=Json().Deserialize<Dictionary<string,Entry>>(File.ReadAllText(registry));
@@ -138,13 +149,32 @@ namespace Shizhen {
     }
     public sealed class Record {
       public string id,meta,hash,thumb,mark,album,albumTitle;
-      public bool failed,preview,miss,reuse,invalid;
+      public bool failed,preview,miss,reuse,invalid,changed;
     }
     #pragma warning restore 0649
     Job Current(){string v=Get("job");return String.IsNullOrEmpty(v)?null:Json().Deserialize<Job>(v);}
+    // Leave the shared analysis in place for other verified files. Group
+    // unverified copies under a different token, sharing one preview only.
+    void Suspend(string token,string id){
+      var pending="pending:"+token;
+      Exec("INSERT OR IGNORE INTO analysis SELECT ?,meta,-1 FROM analysis WHERE token=?",pending,token);
+      Exec("INSERT OR IGNORE INTO thumbs SELECT ?,image FROM thumbs WHERE token=?",pending,token);
+      if(id==null)Exec("UPDATE photos SET token=? WHERE token=?",pending,token);
+      else Exec("UPDATE photos SET token=? WHERE id=? AND token=?",pending,id,token);
+    }
+    static string PreviousDigest(string token){
+      if(token==null||token.StartsWith("local:",StringComparison.Ordinal))return null;
+      return token.StartsWith("pending:",StringComparison.Ordinal)?token.Substring(8):token;
+    }
+    const string SamePath="SELECT id FROM sources WHERE pathkey=(SELECT pathkey FROM sources WHERE id=?) AND id<>?";
     void Save(Record r,Job job){
       bool legacy=job==null;
-      var old=Query("SELECT album,title,mark FROM photos WHERE id=?",r.id).FirstOrDefault();
+      var old=Query("SELECT p.album,p.title,p.mark,coalesce(c.digest,p.token),a.quality FROM photos p "+
+        "LEFT JOIN priorContent c USING(id) JOIN analysis a ON a.token=p.token WHERE p.id=?",r.id).FirstOrDefault();
+      string previous=old==null?null:PreviousDigest(old[3]);
+      bool replaced=previous!=null&&!String.IsNullOrEmpty(r.hash)&&!r.failed&&!r.preview&&
+        !String.Equals(previous,r.hash,StringComparison.OrdinalIgnoreCase);
+      bool complete=!r.failed&&!r.invalid&&!r.preview&&!r.miss&&!String.IsNullOrEmpty(r.hash);
       if(legacy && (old!=null || One("SELECT 1 FROM sources WHERE id=?",r.id)==null))return;
       if(!legacy){
         if(One("SELECT 1 FROM queue WHERE id=?",r.id)==null)throw new IOException("任务已更改");
@@ -153,31 +183,63 @@ namespace Shizhen {
         if(r.failed)job.errors++;
         if(r.miss)job.miss++;
         if(r.reuse)job.cached++;
-        if(old!=null&&!r.invalid&&(r.failed||((r.miss||r.preview)&&One("SELECT 1 FROM photos JOIN analysis USING(token) WHERE id=? AND quality=2",r.id)!=null)))return;
+        if(old!=null&&!r.invalid&&!replaced&&(r.failed||((r.miss||r.preview)&&old[4]=="2")))return;
+        // A stale queue entry (409) refers only to the old id, never to a
+        // newer file already imported at this path.
+        if(r.changed&&old==null&&One("SELECT 1 FROM photos WHERE id IN ("+SamePath+")",r.id,r.id)!=null)return;
+        if(!complete&&!r.changed&&(r.invalid||!r.failed)){
+          foreach(var prior in Query("SELECT id,token FROM photos JOIN analysis USING(token) "+
+            "WHERE id IN ("+SamePath+") AND quality=2",r.id,r.id))
+            Suspend(prior[1],prior[0]);
+        }
       }
-      string token=r.failed||r.preview||r.miss||String.IsNullOrEmpty(r.hash)?"local:"+r.id:r.hash;
+      string token=complete?(legacy?"pending:"+r.hash:r.hash):"local:"+r.id;
       if(r.reuse){
         if(!Cached(token))throw new IOException("缓存已失效");
       }else{
-        int quality=r.failed?0:r.preview||r.miss?1:legacy?-1:2;
+        // Updating the old digest in place would silently approve every
+        // legacy path with the same hash, including offline files.
+        if(complete&&!legacy&&One("SELECT 1 FROM analysis WHERE token=? AND quality=-1",token)!=null&&
+           One("SELECT 1 FROM photos WHERE token=? AND id<>? LIMIT 1",token,r.id)!=null)
+          Suspend(token,null);
+        int quality=r.failed?0:!complete?1:legacy?-1:2;
         Exec("INSERT OR IGNORE INTO analysis VALUES(?,?,?)",token,r.meta,quality);
         if(!legacy)Exec("UPDATE analysis SET meta=?,quality=? WHERE token=?",r.meta,quality,token);
         if(!String.IsNullOrEmpty(r.thumb))
           Exec("INSERT OR REPLACE INTO thumbs VALUES(?,?)",token,Convert.FromBase64String(r.thumb));
         else Exec("DELETE FROM thumbs WHERE token=?",token);
       }
-      if(!legacy&&!r.failed){
-        // Preserve manual decisions when only a timestamp changed, never
-        // transfer a mark to a new image that happens to use the same name.
-        if(old==null)old=Query("SELECT p.album,p.title,p.mark FROM photos p JOIN sources s USING(id) WHERE s.pathkey=(SELECT pathkey FROM sources WHERE id=?) AND p.token=? LIMIT 1",r.id,token).FirstOrDefault();
-        Exec("DELETE FROM photos WHERE id IN (SELECT id FROM sources WHERE pathkey=(SELECT pathkey FROM sources WHERE id=?) AND id<>?)",r.id,r.id);
+      if(replaced){
+        // A same-size edit can preserve the timestamp and even the source id.
+        Exec("UPDATE photos SET mark='' WHERE id=?",r.id);
+        Exec("DELETE FROM story WHERE id=?",r.id);
+        Exec("DELETE FROM decisions WHERE id=?",r.id);
       }
-      // An UPDATE keeps the local decision history attached on reanalysis.
-      if(One("SELECT 1 FROM photos WHERE id=?",r.id)!=null)
+      if(old!=null)
         Exec("UPDATE photos SET token=? WHERE id=?",token,r.id);
       else Exec("INSERT INTO photos VALUES(?,?,?,?,?)",r.id,
-        old!=null?old[0]:legacy?r.album:job.key,old!=null?old[1]:legacy?r.albumTitle:job.title,
-        old!=null?old[2]:legacy?r.mark:"",token);
+        legacy?r.album:job.key,legacy?r.albumTitle:job.title,legacy?r.mark:"",token);
+      if(legacy)return;
+      if(!complete){
+        if(previous!=null&&!replaced)
+          Exec("INSERT OR IGNORE INTO priorContent VALUES(?,?)",r.id,previous);
+        if(replaced)Exec("DELETE FROM priorContent WHERE id=?",r.id);
+        return;
+      }
+      if(old!=null)Exec("DELETE FROM priorContent WHERE id=?",r.id);
+      // Recover prior decisions only if the *content* still matches. The
+      // current row can already exist after a failed import or a preview.
+      if(old==null||old[4]!="2"){
+        var match=Query("SELECT p.id,p.album,p.title,p.mark FROM photos p LEFT JOIN priorContent c USING(id) "+
+          "WHERE p.id IN ("+SamePath+") AND coalesce(c.digest,p.token) IN (?,?) LIMIT 1",
+          r.id,r.id,token,"pending:"+token).FirstOrDefault();
+        if(match!=null){
+          Exec("UPDATE photos SET album=?,title=?,mark=CASE WHEN mark='' THEN ? ELSE mark END WHERE id=?",match[1],match[2],match[3],r.id);
+          Exec("INSERT OR IGNORE INTO story SELECT ?,f,fv,p,pv FROM story WHERE id=?",r.id,match[0]);
+          Exec("UPDATE decisions SET id=? WHERE id=?",r.id,match[0]);
+        }
+      }
+      Exec("DELETE FROM photos WHERE id IN ("+SamePath+")",r.id,r.id);
     }
     internal string StoryLibrary(){lock(this)return Get("storyLibrary");}
     internal long StoryRevision(){lock(this)return long.Parse(Get("storyClock")??"0");}

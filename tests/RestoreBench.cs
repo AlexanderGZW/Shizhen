@@ -5,6 +5,106 @@ using System.Linq;
 
 namespace Shizhen {
   sealed partial class Catalog {
+    // Reproduce interrupted imports and verification failures with the real
+    // native queue/approval code and a private temporary catalog.
+    void Recheck(Record r){
+      Transaction(()=>{
+        Exec("INSERT INTO queue(id) VALUES(?)",r.id);
+        Save(r,new Job{key="test",title="test",recheck=true});
+        Sweep();
+      });
+    }
+    void OnlyAllowed(string[] ids,params string[] expected){
+      try{
+        var actual=RecoveryList(ids,null);
+        if(!actual.Select(x=>x.id).SequenceEqual(expected))
+          throw new Exception("unexpected recovery scope: "+String.Join(",",actual.Select(x=>x.id)));
+      }catch(IOException){if(expected.Length!=0)throw;}
+    }
+    internal static void CheckSourceEligibility(){
+      string root=Path.Combine(Path.GetTempPath(),"Eligibility-"+Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(root);
+      try{
+        var token=new string('c',64);
+        var other=new string('d',64);
+        var ids=new[]{"a","b","new"};
+        using(var db=new Catalog(root,null)){
+          db.Register(new[]{new Entry{id="a",path="X/a.jpg"}});
+          db.Recheck(new Record{id="a",hash=token,meta="{}",thumb="YWJj"});
+          db.Register(new[]{new Entry{id="b",path="X/b.jpg"}});
+          db.Recheck(new Record{id="b",hash=token,reuse=true});
+          db.MarkIf("a","","keep");
+          db.Exec("INSERT INTO story(id,f,p) VALUES('a',1,1)");
+          db.Recheck(new Record{id="a",failed=true,meta="{}"});
+          db.OnlyAllowed(ids,"a","b");  // Missing drive, no evidence of corruption.
+          db.Recheck(new Record{id="a",failed=true,invalid=true,changed=true,meta="{}"});
+          db.OnlyAllowed(ids,"b");
+          if(db.MarkOf("a")!="keep"||db.Thumb("b").Length!=3)throw new Exception("shared cache damaged");
+          db.Recheck(new Record{id="a",reuse=true,hash=token});
+          db.OnlyAllowed(ids,"a","b");
+          db.Register(new[]{new Entry{id="new",path="x/A.JPG"}});
+          db.Recheck(new Record{id="new",failed=true,invalid=true,meta="{}"});
+          db.OnlyAllowed(ids,"b");
+          if(db.MarkOf("a")!="keep"||db.MarkOf("new")!=""||
+             db.CopySelected(root,new[]{"a","new"},()=>false,(a,b)=>{}).skipped!=2)
+            throw new Exception("stale same-path record");
+        }
+        using(var db=new Catalog(root,null)){
+          db.OnlyAllowed(ids,"b");
+          db.Recheck(new Record{id="new",reuse=true,hash=token});
+          db.OnlyAllowed(ids,"b","new");
+          if(db.MarkOf("a")!=null||db.MarkOf("new")!="keep"||
+             db.One("SELECT f+p FROM story WHERE id='new'")!="2"||
+             db.One("SELECT count(*) FROM decisions WHERE id='new'")!="1")
+            throw new Exception("same-content decisions lost");
+          // A queued old id cannot invalidate the new file after it succeeds.
+          db.Register(new[]{new Entry{id="a",path="X/a.jpg"}});
+          db.Recheck(new Record{id="a",failed=true,invalid=true,changed=true,meta="{}"});
+          db.OnlyAllowed(ids,"b","new");
+          if(db.MarkOf("a")!=null)throw new Exception("stale id resurrected");
+          db.Recheck(new Record{id="new",failed=true,invalid=true,meta="{}"});
+          db.Recheck(new Record{id="new",hash=other,meta="{}"});
+          if(db.MarkOf("new")!=""||db.One("SELECT 1 FROM story WHERE id='new'")!=null||
+             db.One("SELECT 1 FROM decisions WHERE id='new'")!=null)
+            throw new Exception("manual decisions transferred to unrelated bytes");
+          db.Recheck(new Record{id="b",failed=true,invalid=true,meta="{}"});
+          db.OnlyAllowed(ids,"new");
+          db.Register(new[]{new Entry{id="legacy",path="X/legacy.jpg"}});
+          db.Save(new Record{id="legacy",hash=other,meta="{}",album="x",albumTitle="x",mark=""},null);
+          db.OnlyAllowed(new[]{"legacy","new"},"new");
+        }
+      }finally{Directory.Delete(root,true);}
+      Console.WriteLine("PASS | per-source eligibility, retry after 409, transient offline, same-path replacement and aliases");
+    }
+    internal static void CheckSharedUpgrade(){
+      string root=Path.Combine(Path.GetTempPath(),"Shared-"+Guid.NewGuid().ToString("N"));
+      string shared=new string('1',64),other=new string('2',64);
+      var ids=new[]{"a","b","single"};
+      Directory.CreateDirectory(root);
+      try{
+        using(var db=new Catalog(root,null)){
+          db.Register(new[]{new Entry{id="a",path="a.jpg"}});
+          db.Recheck(new Record{id="a",hash=shared,meta="{}",thumb="YWJj"});
+          db.Register(new[]{new Entry{id="b",path="b.jpg"}});
+          db.Recheck(new Record{id="b",hash=shared,reuse=true});
+          db.Register(new[]{new Entry{id="single",path="single.jpg"}});
+          db.Recheck(new Record{id="single",hash=other,meta="{}"});
+          db.Exec("DELETE FROM settings WHERE k='sourceScope96'");
+        }
+        using(var db=new Catalog(root,null)){
+          db.OnlyAllowed(ids,"single");
+          db.Recheck(new Record{id="b",hash=shared,meta="{}",thumb="YWJj"});
+          db.OnlyAllowed(ids,"b","single");
+        }
+        using(var db=new Catalog(root,null)){
+          db.OnlyAllowed(ids,"b","single");
+          db.Recheck(new Record{id="a",hash=shared,reuse=true});
+          db.OnlyAllowed(ids,ids);
+        }
+        using(var db=new Catalog(root,null))db.OnlyAllowed(ids,ids);
+      }finally{Directory.Delete(root,true);}
+      Console.WriteLine("PASS | one-time v0.9.6 shared-source migration and independent revalidation");
+    }
     internal static void CheckIntegrityUpgrade(){
       string root=Path.Combine(Path.GetTempPath(),"Integrity-"+Guid.NewGuid().ToString("N"));
       Directory.CreateDirectory(root);
@@ -34,6 +134,8 @@ namespace Shizhen {
           db.Save(new Record{id="a",hash=token,meta="{}"},new Job());
           if(!db.Cached(token)||db.MarkOf("a")!="keep"||db.RecoveryList(new[]{"a"},null).Length!=1)
             throw new Exception("full analysis failed to restore eligibility");
+          db.OnlyAllowed(new[]{"a","b"},"a");
+          if(db.Thumb("b").Length!=3)throw new Exception("offline legacy thumbnail lost");
           db.Exec("INSERT INTO queue(id) VALUES('a')");
           db.Save(new Record{id="a",failed=true,invalid=true,meta="{}"},new Job());
           if(db.One("SELECT quality FROM analysis JOIN photos USING(token) WHERE id='a'")!="0")

@@ -1,7 +1,28 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { windowBounds } from './web/virtual.js';
-import { exactCopies } from './web/engine.js';
+import { analyse, exactCopies } from './web/engine.js';
+// The bridge must distinguish a stale source, a bad file and an offline
+// share without the catalog interpreting translated error strings.
+{
+  const savedFetch = globalThis.fetch, savedBitmap = globalThis.createImageBitmap;
+  const photo = { id: 'scan', name: 'sample.jpg', size: 8 };
+  try {
+    for (const [status, invalid, changed] of [[409,true,true],[422,true,false],[503,false,false],[404,false,false]]) {
+      globalThis.fetch = async () => new Response(null, { status });
+      await assert.rejects(analyse(photo), e => !!e.invalid === invalid && !!e.changed === changed);
+    }
+    globalThis.fetch = async () => new Response(new Uint8Array(8), {headers:{'X-Source-Hash':'a'.repeat(64)}});
+    globalThis.createImageBitmap = async () => { throw new DOMException('decode failed','InvalidStateError'); };
+    await assert.rejects(analyse(photo), e => e.invalid && !e.changed);
+    await assert.rejects(analyse(photo, true), e => e.invalid && !e.changed);
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedBitmap) globalThis.createImageBitmap = savedBitmap;
+    else delete globalThis.createImageBitmap;
+  }
+  console.log('PASS | browser source changes, invalid images and offline classification');
+}
 const identical = { verified:true, hash:'a'.repeat(64), size:100, album:'one' };
 const duplicateIndex = exactCopies([identical, {...identical,album:'two'}, {...identical,preview:true},
   {...identical,verified:false}, {...identical,fail:'bad'}, {...identical,hash:'b'.repeat(64)}]);

@@ -303,6 +303,16 @@ public final class BackupJob extends JobService {
                 if(!cancelled&&enabled(c))p.edit().putString("summary",summary).putString("details",l.failures()).apply();
             }
         }
+        void finishCheck(boolean successful){
+            // Release the read-only run even if nothing was due. Delayed items
+            // remain audit/probe in SQLite without blocking ordinary backups.
+            synchronized(BackupJob.class){
+                if(cancelled||!enabled(c))return;
+                SharedPreferences.Editor done=p.edit().remove("checking");
+                if(successful)done.putString("lastAudit",time());
+                done.commit();
+            }
+        }
         boolean execute(){
             deadline=SystemClock.elapsedRealtime()+330000;
             try{
@@ -318,12 +328,14 @@ public final class BackupJob extends JobService {
                 status("正在检查相机目录");
                 try(Ledger l=new Ledger(c,Base64.getEncoder().encodeToString(link.pin))){
                     long continuation=p.getLong("continuation",0);
-                    boolean auditing=p.getBoolean("audit",false),repair=p.getBoolean("repair",false);
+                    boolean auditing=p.getBoolean("audit",false);
+                    boolean repair=!auditing&&p.getBoolean("repair",false);
+                    boolean checking=BackupPolicy.checkOnly(auditing,p.getBoolean("checking",false),repair);
                     if(continuation!=0&&!auditing&&!repair){
                         l.generation=continuation;
-                        if(l.count("1")==0)l.scan(tree,this::guard,false);
+                        if(l.count("1")==0)l.scan(tree,this::guard,checking);
                     }
-                    else l.scan(tree,this::guard,auditing);
+                    else l.scan(tree,this::guard,checking);
                     guard();
                     if(auditing){
                         l.exec(Ledger.AUDIT,l.generation);
@@ -331,16 +343,21 @@ public final class BackupJob extends JobService {
                     }
                     if(repair){
                         l.exec(Ledger.REPAIR,l.generation);
-                        p.edit().remove("repair").commit();
+                        p.edit().remove("repair").remove("checking").commit();
                     }
                     if(continuation!=l.generation)p.edit().putString("lastScan",time()).apply();
                     stats(l);
                     try{
                         // A manual audit must never upload an unrelated queued photo.
-                        boolean checking=auditing&&!repair;
                         String states=checking?"('audit','probe')":"('pending','retry','sending','audit','probe')";
                         int due=l.count("state IN "+states+" AND retry<="+System.currentTimeMillis());
                         if(due==0){
+                            if(checking){
+                                finishCheck(false);
+                                status(l.count("state IN ('audit','probe')")>0?
+                                    "有副本待重试核对，未上传照片":"没有待核对的副本，未上传照片");
+                                return false;
+                            }
                             if(l.recent>0)more=true;
                             status(l.count("state<>'ok'")>0?"有未完成项，请查看详情":l.recent>0?"等待新照片写入稳定":"检查完成 · 无新增");
                             return false;
@@ -395,11 +412,13 @@ public final class BackupJob extends JobService {
                             if(more)break;
                         }
                         if(!"done".equals(new JSONObject(link.call("DONE")).getString("status")))throw new IOException();
-                        if(!more&&audit&&p.getBoolean("checking",false)&&l.count("state IN ('audit','probe','retry','error')")==0)
-                            p.edit().putString("lastAudit",time()).remove("checking").apply();
-                        status(more?"本批进度已保存，等待续传":"本轮完成 · "+sender.summary());
+                        if(checking&&!more){
+                            boolean complete=audit&&sender.errors==0&&l.count("state IN ('audit','probe','error')")==0;
+                            finishCheck(complete);
+                            status(complete?"副本核对完成 · 未上传照片":"核对未全部完成，请查看详情");
+                        }else status(more?"本批进度已保存，等待续传":"本轮完成 · "+sender.summary());
                         if(sender.errors>0)event("文件处理失败 "+sender.errors+" 张");
-                        if(l.recent>0)more=true;
+                        if(!checking&&l.recent>0)more=true;
                         return false;
                     }finally{
                         if(!cancelled){

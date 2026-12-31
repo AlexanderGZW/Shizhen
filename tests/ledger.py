@@ -49,3 +49,33 @@ assert all(x[4]=='audit' for x in db.execute(sql['NEXT_CHECK'],(99,1)))
 assert [(x[0],x[4]) for x in db.execute(sql['NEXT'],(99,1)) if x[4]!='audit']==[('queued','pending')]
 assert db.execute("SELECT count(*) FROM tasks WHERE state='audit' AND retry=0").fetchone()[0]==4
 print("PASS | verify-only queue, metadata changes, bounded retry and repair scope")
+
+# Restart after the 384-file JobService limit with an unrelated upload
+# sorting before the final verification. The retry must keep the same scope.
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    path=pathlib.Path(tmp)/'restart.sqlite'
+    group=55
+    with sqlite3.connect(path) as check_db:
+        check_db.execute(sql['CREATE'])
+        for i in range(385):
+            uid=f'checked-{i}'
+            check_db.execute(sql['ADD'],(uid,'item.jpg',50,13,group))
+            check_db.execute(sql['OK'],('a'*64,50,10,uid))
+        check_db.execute(sql['AUDIT'],(group,))
+        check_db.execute(sql['ADD'],('new','new.jpg',50,13,group))
+        for _ in range(6):
+            page=list(check_db.execute(sql['NEXT_CHECK'],(group,1000)))
+            assert len(page)==64
+            for uri,*_ in page:
+                check_db.execute(sql['OK'],('a'*64,50,1000,uri))
+    check_db.close()
+    with sqlite3.connect(path) as check_db:
+        assert check_db.execute(sql['NEXT'],(group,1100)).fetchone()[0]=='new'
+        last=list(check_db.execute(sql['NEXT_CHECK'],(group,1100)))
+        assert [(x[0],x[4]) for x in last]==[('checked-384','audit')]
+        check_db.execute(sql['OK'],('a'*64,50,1100,last[0][0]))
+        assert not check_db.execute(sql['NEXT_CHECK'],(group,1200)).fetchall()
+        assert [row[0] for row in check_db.execute(sql['NEXT'],(group,1200))]==['new']
+    check_db.close()
+print("PASS | audit restart with 385 checks and an independent pending upload")

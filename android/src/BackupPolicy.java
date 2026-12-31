@@ -12,6 +12,11 @@ final class BackupPolicy {
         if(interruptions<=0||interruptions>=MAX_INTERRUPTS)return NONE;
         return 60000L << (interruptions-1);
     }
+    // The request is consumed once, but its read-only mode must survive
+    // a new JobService, process restart, network loss or another batch.
+    static boolean checkOnly(boolean requested,boolean inProgress,boolean repair){
+        return requested||(inProgress&&!repair);
+    }
     static boolean verifyOnly(String state){
         return "audit".equals(state)||"probe".equals(state);
     }

@@ -197,8 +197,11 @@ export async function analyse(input, peek = false, fresh = false) {
   if (res.status === 503) throw Error('源文件离线');
   const nativeHash = res.headers.get('X-Source-Hash');
   if (res.headers.get('X-Reuse')) return { id: p.id, reuse: true, hash: nativeHash };
-  if (res.status === 422) throw Error('文件可能不完整或无法解码');
-  if (!res.ok) throw Error(res.status === 409 ? '文件已更改，请重新导入' : '无法读取文件');
+  if (res.status === 409)
+    throw Object.assign(Error('文件已更改，请重新导入'), { invalid: true, changed: true });
+  if (res.status === 422)
+    throw Object.assign(Error('文件可能不完整或无法解码'), { invalid: true });
+  if (!res.ok) throw Error('无法读取文件');
   const header = res.headers.get('X-Frame-Info');
   const decoded =
     header && JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header), (ch) => ch.charCodeAt(0))));
@@ -250,7 +253,8 @@ export async function analyse(input, peek = false, fresh = false) {
   try {
     original = await createImageBitmap(data, { imageOrientation: orientation });
   } catch {
-    throw Error('格式不支持或照片损坏');
+    // Corrupt embedded thumbnails do not establish that the original is bad.
+    throw Object.assign(Error('格式不支持或照片损坏'), { invalid: !p.preview || !!decoded });
   }
   p.width = decoded?.width || original.width;
   p.height = decoded?.height || original.height;

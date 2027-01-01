@@ -37,5 +37,7 @@
   window.chrome.webview.postMessage('PASS | vision CPU inference on ' + photos.length +
     ' bundled photos, ' + faces.length + ' face detections, ' + local +
     ' local matches, GPS and date separation (smoke test only)\n' +
-    'PASS | WebView2 exact pair, group warning, simulated phone conflict, unrelated undo and reset');
+    'PASS | WebView2 exact pair, group warning, simulated phone conflict, unrelated undo and reset\n' +
+    'PASS | WebView2 search and keyboard isolation, share, gallery, restore, export and equal-count membership change\n' +
+    'PASS | WebView2 pin, split, pin, preview guard, source change, scene anchor and confirmation invalidation');
 })().catch(e => window.chrome.webview.postMessage('FAIL | vision ' + e.message));

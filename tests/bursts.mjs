@@ -71,6 +71,21 @@ assert.deepEqual(manual.map(p => p.feature), [true, false]);
 assert.ok(manual[1].pinned && manual[1].mark === 'keep');
 console.log('PASS | manual pick outranks automatic score, undo and pending verification');
 
+// An interrupted full analysis may have a digest and a manual choice, but
+// cannot yet be exported or restored. Keep the decision for the next scan.
+for (const pinned of [false, true]) {
+  const valid = frame(1);
+  const partial = frame(2, { verified: false, mark: 'keep', noScene: true, pinned });
+  const { scenes } = organize([valid, partial]);
+  assert.deepEqual([valid.feature, partial.feature], [true, false], 'incomplete analysis displaced valid pick');
+  assert.ok(partial.mark === 'keep' && partial.pinned === pinned && !partial.aiReason);
+  partial.verified = true;
+  partial.noScene = false;
+  feature(scenes);
+  assert.deepEqual([valid.feature, partial.feature], [false, true]);
+}
+console.log('PASS | incomplete manual and pinned selections deferred until verification');
+
 // Five hundred separate visits to the same view. Identical feature vectors
 // do not establish byte identity. The timeline should keep one pick per day.
 const view = frame(1);

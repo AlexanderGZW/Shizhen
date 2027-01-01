@@ -4,7 +4,7 @@ import { viewOriginal, OriginalError } from './original.js';
 let virtualGrid;
 import qrcode from './lib/qrcode.js';
 import glyphs from './icons.js';
-import { exactCopies, rejectedCopies, photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
+import { exactCopies, rejectedCopies, photoFilter, analyse, source, organize, status, feature, eligiblePick, ready, models } from './engine.js';
 import { db, loadAlbum, encode, migrate, canSharePhoto, requireVerification } from './library.js';
 
 const $ = (id) => document.getElementById(id),
@@ -121,8 +121,9 @@ function modal(title, body, foot = '', fixed = false) {
 const btn = (a, s, ic = '', style = 'btn', attr = '') =>
   `<button class="${style}" data-a="${a}" ${attr}>${ic ? icon(ic, 17) : ''}${s}</button>`;
 const sq = (a, ic, t) => btn(a, '', ic, 'square', `title="${t}" aria-label="${t}"`);
-function refresh() {
+function refresh(sceneAnchor = null) {
   ({ scenes, bursts } = organize(rows, limit, density, grouping));
+  if (sceneAnchor) group = sceneAnchor.scene;
   copies = exactCopies(rows, album === 'demo');
   render();
 }
@@ -135,6 +136,7 @@ const changesWhileLoading = new Map();
 async function switchAlbum(key) {
   if (session) await db('stopSharing');
   if (loading) return;
+  if (focus) closeViewer();
   loading = true;
   try {
     if (key !== 'demo') content.innerHTML = '<div class="empty">正在读取相册索引…</div>';
@@ -167,6 +169,7 @@ function resetFind() {
   $('findBar').hidden = true;
 }
 function beginFind() {
+  if (focus) closeViewer();
   $('findBar').hidden = false;
   findInput.focus();
   findInput.select();
@@ -197,7 +200,7 @@ function listFor(id) {
     case 'blur':
       return rows.filter((p) => p.blur);
     case 'verify':
-      return rows.filter(p => p.needsCheck || p.fail || p.embedded);
+      return rows.filter(p => p.needsCheck || p.fail || p.embedded || p.verified === false);
     case 'copies':
       return copies.photos;
     case 'rejected':
@@ -411,15 +414,18 @@ function card(p, story = false) {
   </article>`;
 }
 function applyStory(change) {
-  for (const id of change.members) {
+  for (const [i, id] of change.members.entries()) {
     const p = lookup(id);
     if (!p) continue;
+    // The scene's revision is a maximum. Untouched photos can belong to
+    // another scene after regrouping and must retain their own revisions.
+    const revision = change.pinVersions?.[i] ?? change.rev;
     if (change.field === 'F' && change.rev >= p.fv) {
       p.favorite = change.value === '1';
       p.fv = change.rev;
-    } else if (change.field === 'P' && change.rev >= p.pv) {
+    } else if (change.field === 'P' && revision >= p.pv) {
       p.pinned = p.id === change.id && change.value === '1';
-      p.pv = change.rev;
+      p.pv = revision;
     }
   }
   if (change.field === 'P') feature(scenes, limit, density);
@@ -427,7 +433,8 @@ function applyStory(change) {
   refreshMarks();
 }
 async function storyEdit(p, pin) {
-  if (!p || !canSharePhoto(p) || album === 'demo') return;
+  if (!p || lookup(p.id) !== p || !canSharePhoto(p) || album === 'demo') return;
+  if (pin && !p.pinned && !eligiblePick(p)) return notify('请先核验原片，再设为代表');
   const members = pin ? scenes[p.scene - 1].filter(canSharePhoto) : [p];
   try {
     const result = await db('storyEdit', {
@@ -454,7 +461,7 @@ function markMessage(p, message) {
   return n ? `${message} · 本组 ${n} 份均已剔除，原片仍保留` : message;
 }
 async function setMark(p, value, undo = false) {
-  if (!p || (status(p) === value && !undo && p.mark)) return;
+  if (!p || lookup(p.id) !== p || (status(p) === value && !undo && p.mark)) return;
   const entry = { p, mark: p.mark, after: value || '' };
   if (!undo) {
     history.push(entry);
@@ -504,7 +511,8 @@ function undo() {
 }
 
 function show(p, compare = false, preserve = false) {
-  if (!p) return;
+  if (!p || lookup(p.id) !== p) return;
+  const opening = viewer.hidden;
   const exact = compare === 'copies';
   const matches = exact ? copies.members.get(p.hash) : bursts[p.burst - 1];
   if (compare && !matches?.includes(p)) return;
@@ -516,14 +524,17 @@ function show(p, compare = false, preserve = false) {
     p.faces.findIndex((f) => f.suspect),
   );
   if (compare) pair = [p, queue.find((q) => q !== p)];
+  $('app').inert = true;
   viewer.hidden = false;
   zoom = 1;
   dx = dy = 0;
   position = queue.indexOf(p);
   drawViewer(exact);
+  if (opening) viewer.querySelector('[data-a=exit]').focus({ preventScroll: true });
 }
 function closeViewer() {
   releasePanes();
+  $('app').inert = false;
   focus = null;
   queue = [];
   pair = [];
@@ -566,7 +577,7 @@ function details(p) {
     <div class="reason">${badge({ auto: p.auto }, true)}${label[p.auto]}</div>
     <p>${esc(p.reasons.join(' · ') || (p.best ? '组内建议保留' : '未发现明显问题'))}</p>
     <div class="details">
-    <span>场景</span><b>${pad(p.scene)}</b>
+    <span>场景</span><b id="sceneNumber">${pad(p.scene)}</b>
     <span>旅行精选</span><b id="pickWhy">${esc(p.pickReason || '未选为代表照')}</b>
     <span>原片格式</span><b>${esc(p.detectedFormat || p.name.split('.').pop().toUpperCase())}${p.raw ? ' · RAW' : ''}</b>
     ${p.camera ? `<span>拍摄设备</span><b>${esc(p.camera)}</b>` : ''}
@@ -579,7 +590,7 @@ function details(p) {
     ${p.burst ? btn('compare', '连拍对比 · ' + bursts[p.burst - 1].length + ' 张', 'Columns2', 'btn wide', `data-id="${p.id}"`) : ''}
     ${p.needsCheck && !p.reimport ? '<p>内容相同时保留标记和收藏。若文件大小或修改时间有变，请重新导入。</p>' : ''}
     ${p.reimport ? '<p>文件大小或修改时间已变化。请返回相册，重新导入原文件。</p>' :
-      (p.preview && !p.embedded) || p.fail ? btn('full', p.needsCheck ? '重新核验这张' : '读取原图并分析', 'Scan', 'btn prime wide') : ''}
+      (!p.embedded && (p.preview || p.verified === false)) || p.fail ? btn('full', p.needsCheck ? '重新核验这张' : '读取原图并分析', 'Scan', 'btn prime wide') : ''}
     <div class="hint">${icon('ShieldCheck', 15)} 剔除只做标记，原片始终保留</div>`;
 }
 function pane(p) {
@@ -678,10 +689,13 @@ async function bindOriginal(el, slot) {
 function refreshMarks() {
   const p = focus;
   if (!p) return;
+  if ($('sceneNumber')) $('sceneNumber').textContent = pad(p.scene);
   if ($('storyButtons')) $('storyButtons').innerHTML = album === 'demo' || !canSharePhoto(p) ? '' :
     btn('favorite', p.favorite ? '取消收藏' : '收藏', 'Heart', p.favorite ? 'btn prime' : 'btn') +
-    (album === '*' ? '' : btn('pin', p.pinned ? '解除固定' : '设为代表', 'Star', p.pinned ? 'btn prime' : 'btn'));
-  if ($('pickWhy')) $('pickWhy').textContent = p.pickReason || '未选为代表照';
+    (album === '*' || (!p.pinned && !eligiblePick(p)) ? '' :
+      btn('pin', p.pinned ? '解除固定' : '设为代表', 'Star', p.pinned ? 'btn prime' : 'btn'));
+  if ($('pickWhy')) $('pickWhy').textContent = eligiblePick(p)
+    ? p.pickReason || '未选为代表照' : p.pinned ? '固定已保留，等待原片核验' : '原片核验后可参与精选';
   const n = rejectedCount(p), exact = viewer.querySelector('.copyPair');
   let selection = `<span>${esc(p.name)}</span>${p.mark ? '<em>手动</em>' : ''}`;
   if (n) selection = exact
@@ -1051,45 +1065,66 @@ function chosen(key) {
   if (key === 'review') return rows.filter((p) => status(p) === 'review');
   if (key === 'manual') return rows.filter((p) => p.mark === 'keep');
   if (key === 'keep') return rows.filter((p) => status(p) === 'keep');
-  return rows;
+  return key === 'all' ? rows : [];
 }
-function scopeSelect(forPhone) {
-  const names = {
-    scope: '当前筛选',
-    favorites: '我的收藏',
-    picks: '旅行精选',
-    review: '待复核',
-    manual: '手动入选',
-    keep: '全部入选',
-    all: '整本相册',
+const scopeNames = {
+  scope: '当前筛选', favorites: '我的收藏', picks: '旅行精选', review: '待复核',
+  manual: '手动入选', keep: '全部入选', all: '整本相册',
+};
+const scopeSelect = (restore = false) =>
+  '<label class="inputlabel">' + (restore ? '原片来源<select id="restoreScope">' : '照片范围<select id="batchScope">') +
+  '</select></label><p id="scopeNote" role="status" hidden></p>';
+// Store the exact ordered membership that produced each displayed count.
+// A phone edit can replace one member with another without changing the count.
+const scopePlans = new WeakMap();
+const verificationPlans = new WeakMap();
+function prepareScope(kind) {
+  const phone = kind === 'phone', restore = kind === 'restore';
+  const select = $(restore ? 'restoreScope' : 'batchScope');
+  if (!select) return;
+  const eligible = phone ? canSharePhoto : p => p.verified;
+  const groups = new Map();
+  scopePlans.set(select, { groups, eligible });
+  if (album !== 'demo') {
+    for (const [key, label] of Object.entries(scopeNames)) {
+      if (restore && (key === 'manual' || key === 'review')) continue;
+      const photos = chosen(key).filter(eligible);
+      groups.set(key, photos);
+      select.add(new Option(label + ' · ' + photos.length + ' 张', key));
+    }
+  }
+  if (restore && home.paired) select.add(new Option('家庭备份 · 当前接收目录全部有摘要的记录', 'home'));
+  const filtered = page !== 'all' || tab !== 'all' || !!findInput.value.trim();
+  const preferred = phone ? 'review' : 'picks';
+  if (!filtered && !restore && groups.get(preferred)?.length) select.value = preferred;
+  const actions = phone ? ['pair', 'gallery'] : [restore ? 'grantRestore' : 'copyOriginals'];
+  const trip = dialog.querySelector('[data-a=trip]');
+  if (trip) trip.disabled = !groups.get('all')?.length;
+  const visible = new Set(groups.get('scope'));
+  const update = () => {
+    const files = groups.get(select.value);
+    const blocked = select.value !== 'home' && !files?.length;
+    for (const action of actions) dialog.querySelector('[data-a="' + action + '"]').disabled = blocked;
+    const extra = files && select.value !== 'scope' ? files.reduce((n, p) => visible.has(p) ? n : n + 1, 0) : 0;
+    const note = $('scopeNote');
+    note.textContent = blocked ? (phone ? '此范围暂无可共享的照片。' : '此范围暂无已核验的原片。') :
+      extra ? '所选范围包含当前筛选以外的 ' + extra + ' 张照片。' : '';
+    note.hidden = !note.textContent;
   };
-  return (
-    '<label class="inputlabel">照片范围<select id="batchScope">' +
-    Object.entries(names)
-      .map(([k, name]) => {
-        const n = chosen(k).filter((p) => forPhone ? canSharePhoto(p) : p.verified).length;
-        const selected = forPhone
-          ? page === 'all' && tab === 'all' && chosen('review').length
-            ? 'review'
-            : 'scope'
-          : chosen('picks').length
-            ? 'picks'
-            : 'scope';
-        return (
-          '<option value="' +
-          k +
-          '" ' +
-          (k === selected ? 'selected' : '') +
-          '>' +
-          name +
-          ' · ' +
-          n +
-          ' 张</option>'
-        );
-      })
-      .join('') +
-    '</select></label>'
-  );
+  select.onchange = update;
+  update();
+}
+function confirmMembership(before, current) {
+  if (before && before.length === current.length && current.every((p, i) => p === before[i])) return true;
+  dialog.close();
+  notify('照片范围已变化，操作未执行。请核对筛选结果后重试');
+  return false;
+}
+function confirmedPhotos(select, key = select.value) {
+  const plan = scopePlans.get(select);
+  if (!plan?.groups.has(key)) return null;
+  const current = chosen(key).filter(plan.eligible);
+  return confirmMembership(plan.groups.get(key), current) && current.length ? current : null;
 }
 function liveState() {
   if (session?.inbox) return inboxPanel();
@@ -1155,7 +1190,7 @@ function homePanel() {
   const badge = home.reserving?'等待手机确认':home.paired ? (home.paused ? '已暂停' : home.active ? '已配对' : '等待恢复') : '一次设置';
   modal('家庭自动备份',
     '<div id="homeCard" class="linkStatus">'+icon('HardDrive',23)+'<strong>'+badge+' · '+esc(home.ip || '仅在家庭 Wi-Fi')+'</strong></div>'+
-    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.6-r4 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
+    (code ? '<div id="pairQR"></div><p>手机连接家庭 Wi-Fi 后，用拾帧 0.9.6-r13 扫码。两分钟内有效，请勿分享。</p><details><summary>查看临时配对串</summary><input id="pairText" type="text" readonly></details>' :
       home.reserving ? '<p>'+esc(home.note)+'</p>' : home.paired ? '<p>'+esc(home.note)+'</p><p>等待初筛 '+home.waiting+' 项 · 空闲时自动整理</p>' :
       '<p>选择电脑保存位置后，用手机扫码并确认家庭 Wi-Fi 和相机文件夹。首次会备份已有照片，之后只补传新增和变更的照片。</p>')+
     (home.root ? '<div class="filepath">'+esc(home.root)+'</div>' : '')+
@@ -1218,7 +1253,7 @@ async function mobilePanel() {
       '<h3>选片与离线相册</h3>' +
       (album === 'demo'
         ? '<p>导入自己的照片后即可开放缩略图与标记同步。</p>'
-        : scopeSelect(true) +
+        : scopeSelect() +
           '<p>仅向已配对手机共享缩略图和标记，不接收原片。</p>' +
           btn('pair', '开启选片共享', 'Link2', 'btn wide') +
           '<p>离线相册允许手机保存所选范围的缩略图、相册名、日期、格式和 RAW 内容摘要。停止共享不会远程删除副本。无原片和改标权限。</p>' +
@@ -1226,29 +1261,26 @@ async function mobilePanel() {
       '<div class="tip">仅在可信局域网使用，临时共享最长两小时。</div>',
     btn('close', '取消'),
   );
+  prepareScope('phone');
 }
 function restorePanel() {
   const ip = $('lanIp').value;
-  const valid = album !== 'demo';
-  const scopes = valid ? {scope:'当前筛选', picks:'旅行精选', favorites:'我的收藏', keep:'已入选', all:'整本相册'} : {};
-  const options = Object.entries(scopes).map(([key, title]) =>
-    '<option value="' + key + '">' + title + ' · ' + chosen(key).filter(p => p.verified).length + ' 张</option>').join('');
   modal('授权手机恢复原片',
     '<p>仅对本次配对的手机开放以下范围。允许获取文件名、相册日期、内容摘要和完整原片，原片可能含有 GPS 和拍摄信息。</p>' +
-    '<label class="inputlabel">原片来源<select id="restoreScope">' + options +
-    (home.paired ? '<option value="home">家庭备份 · 当前接收目录全部有摘要的记录</option>' : '') + '</select></label>' +
+    scopeSelect(true) +
     '<p>相册仅开放完整分析且已有校验值的照片。家庭备份可以找回尚未完成分析的原片。每张上限 200 MiB，缺失或变更的文件无法恢复。</p>' +
     '<p>扫码前确认授权范围，二维码仅供本人使用。此操作不会删除或移动电脑原片。</p>',
     btn('mobile', '返回') + btn('grantRestore', '生成原片恢复码', 'Download', 'btn prime'));
+  prepareScope('restore');
   $('restoreScope').dataset.ip = ip;
 }
 async function grantRestore() {
   if (connecting || session) return;
   const source = $('restoreScope').value, ip = $('restoreScope').dataset.ip;
-  const photos = source === 'home' ? [] : chosen(source).filter(p => p.verified);
+  const photos = source === 'home' ? [] : confirmedPhotos($('restoreScope'));
+  if (!photos) return;
   const ids = photos.map(p => p.id).join(',');
   const days = photos.map(p => p.time && p.day ? p.day : 0).join(',');
-  if (source !== 'home' && !ids) return notify('当前范围没有可恢复的照片');
   connecting = true;
   try {
     modal('正在核对授权范围', '<p>正在准备原片清单，关闭此窗口可取消授权。</p>', btn('close','取消授权'));
@@ -1290,7 +1322,7 @@ function inboxPanel() {
       '</div>' +
       (paired
         ? '<p>保持手机应用在前台。断线时可重新连接。提前结束会导入已完成的文件，未完成部分可下次续传。</p>'
-        : '<p>在同一可信局域网打开拾帧安卓版 0.9.6-r4，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
+        : '<p>在同一可信局域网打开拾帧安卓版 0.9.6-r13，扫码后在手机上选择照片或相机目录。手机无法查看电脑图库。</p><details><summary>查看临时配对串</summary><p>请勿向他人发送此串。</p><input readonly id="pairText" type="text" aria-label="配对串"></details>'),
     btn('finishPhone', paired ? '结束接收并整理' : '取消接收', 'CircleStop', 'btn danger'),
     true,
   );
@@ -1368,9 +1400,10 @@ function galleryDate(p) {
 }
 const reasons = ['', '手动入选优先', '补充不同构图', '优先覆盖不同日期', '连拍优选', '场景代表照'];
 async function startPairing(gallery = false, trip = false) {
-  if (connecting) return;
-  const photos = (trip ? rows : chosen($('batchScope').value)).filter(canSharePhoto);
-  if (!photos.length) return notify('所选范围没有可共享的照片');
+  if (connecting || session) return;
+  const select = $('batchScope');
+  const photos = confirmedPhotos(select, trip ? 'all' : select.value);
+  if (!photos) return;
   const ip = $('lanIp').value;
   connecting = true;
   try {
@@ -1382,12 +1415,17 @@ async function startPairing(gallery = false, trip = false) {
       ids: photos.map((p) => p.id).join(','),
       labels: photos.map((p) => trip ? [galleryDate(p), p.scene, Math.max(0, reasons.indexOf(p.aiReason))].join('/') : gallery ? galleryDate(p) : p.auto).join(','),
     });
+    if (!dialog.open || !select.isConnected) {
+      await db('stopSharing');
+      return;
+    }
     session = { code, ip, gallery, trip, count: photos.length, paired: false, online: false };
     liveState();
     side();
     header();
   } catch (e) {
-    modal('无法开始共享', '<p>' + esc(e.message) + '</p>', btn('close', '关闭'));
+    if (dialog.open && select.isConnected)
+      modal('无法开始共享', '<p>' + esc(e.message) + '</p>', btn('close', '关闭'));
   } finally {
     connecting = false;
   }
@@ -1452,7 +1490,7 @@ function exportPanel() {
     '<div id="exportCopyAlert" role="status" hidden></div>' +
     (album === 'demo'
       ? ''
-      : scopeSelect(false) +
+      : scopeSelect() +
         btn('copyOriginals', '导出所选原片副本', 'FolderPlus', 'btn prime wide') +
         '<p>创建独立目录并按序号命名。保留原始格式和 EXIF，包含的位置信息也会保留。离线、已更改或未经校验的原片会跳过。</p>') +
       '<h3>全相册 JSON 清单</h3><label class="check"><input type="checkbox" id="includePaths">附上文件名、路径、相册名、设备和时间</label><p>默认仅使用编号，包含状态、分组和精选信息，不含照片。</p>' +
@@ -1464,11 +1502,12 @@ function exportPanel() {
           '<p>保留最近 500 次手动改标，含手机操作。移除图库记录时对应历史也会移除。</p>'),
     btn('close', '关闭'),
   );
+  prepareScope('export');
   updateCopyAlerts();
 }
 async function copyOriginals() {
-  const photos = chosen($('batchScope').value).filter((p) => p.verified);
-  if (!photos.length) return notify('所选范围没有可导出的照片');
+  const photos = confirmedPhotos($('batchScope'));
+  if (!photos) return;
   copyActive = true;
   modal(
     '导出原片',
@@ -1585,7 +1624,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r11</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r14</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1611,7 +1650,7 @@ document.addEventListener('click', async (e) => {
   const target = e.target.closest('[data-a]');
   if (!target) return;
   const { a, id, state } = target.dataset;
-  if (loading || (busy && !['pause', 'stop'].includes(a))) return;
+  if (loading || (focus && $('app').contains(target)) || (busy && !['pause', 'stop'].includes(a))) return;
   switch (a) {
     case 'backpage':
     case 'forwardpage':
@@ -1766,8 +1805,10 @@ document.addEventListener('click', async (e) => {
       modal('重新核验 ' + subset.length + ' 张原片？',
         '<p>读取当前筛选内的原文件，包括已挂载的网盘。内容相同时保留手动标记和收藏。核验失败的文件仅供复核。</p>',
         btn('close', '取消') + btn('startChecks', '开始核验', 'Scan', 'btn prime'));
+      verificationPlans.set(dialog.querySelector('[data-a=startChecks]'), subset.slice());
       break;
     case 'startChecks':
+      if (!confirmMembership(verificationPlans.get(target), subset)) break;
       await runAnalysis(subset, false, album, titleOf(album), true);
       break;
     case 'reanalyze':
@@ -1959,8 +2000,8 @@ document.addEventListener('change', (e) => {
   }
 });
 window.addEventListener('keydown', (e) => {
-  if (dialog.open || busy) return;
-  if (!focus && !loading && canFind() && e.ctrlKey && e.key.toLowerCase() === 'f') {
+  if (dialog.open || busy || loading) return;
+  if (canFind() && e.ctrlKey && e.key.toLowerCase() === 'f') {
     e.preventDefault();
     beginFind();
     return;
@@ -2009,7 +2050,11 @@ function sourceChanged(change) {
   if (loading) changesWhileLoading.set(change.id, change);
   if (change.ended) notify('共享范围内的原片发生变化，已停止本次共享');
   if (!requireVerification(lookup(change.id), change)) return;
-  refresh();
+  // A missing capture time can renumber every subsequent scene. Follow a
+  // member of the open scene rather than reusing its previous array index.
+  const open = page === 'scenes' && group ? scenes[group - 1] : null;
+  const anchor = open && (open.includes(focus) ? focus : open.find(p => p.id !== change.id) || open[0]);
+  refresh(anchor);
   if (!focus) return;
   // Keep both zoom panes and their current requests mounted. Only refresh
   // controls that depend on the now outdated grouping and inspection data.

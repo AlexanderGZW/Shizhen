@@ -671,8 +671,8 @@ export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   feature(scenes, limit, density);
   return { scenes, bursts };
 }
-function eligiblePick(p) {
-  return !p.fail && !p.needsCheck && !p.preview;
+export function eligiblePick(p) {
+  return comparable(p);
 }
 function distinctnessPenalty(p, chosen) {
   let strongest = 0;

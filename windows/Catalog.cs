@@ -300,6 +300,9 @@ namespace Shizhen {
       public string field,id,value;
       internal string selected;
       public string[] members;
+      // The phone compares a whole scene's maximum revision. The desktop
+      // can split that scene again, so it also needs each member's own pv.
+      public long[] pinVersions;
     }
     internal Change StoryEdit(string id,string field,string value,long expected,string[] group){
       bool pin=field=="P";
@@ -308,23 +311,42 @@ namespace Shizhen {
       lock(this){
         if(MarkOf(id)==null)throw new IOException("照片已移出相册");
         long version=0;string selected="";
-        foreach(string member in group){
+        var oldPins=pin?new HashSet<string>():null;
+        var versions=pin?new long[group.Length]:null;
+        for(int i=0;i<group.Length;i++){
+          string member=group[i];
           var row=Query(pin?"SELECT p,pv FROM story WHERE id=?":"SELECT f,fv FROM story WHERE id=?",member).FirstOrDefault();
           if(row==null)continue;
-          version=Math.Max(version,long.Parse(row[1]));
-          if(row[0]=="1")selected=member;
+          long current=long.Parse(row[1]);
+          version=Math.Max(version,current);
+          if(pin)versions[i]=current;
+          if(row[0]=="1"){
+            selected=member;
+            if(pin)oldPins.Add(member);
+          }
         }
-        var result=new Change{ok=false,field=field,id=id,value=value,rev=version,members=group,selected=selected};
-        if((value=="1"?id:"")==selected){result.ok=true;return result;}
+        var result=new Change{ok=false,field=field,id=id,value=value,rev=version,members=group,selected=selected,pinVersions=versions};
+        // A merged scene may contain several previous representatives.
+        // Keeping one still changes the others and requires a fresh revision.
+        string desired=value=="1"?id:"";
+        if(desired==selected&&(!pin||oldPins.Count<=1)){result.ok=true;return result;}
         if(expected!=version)return result;
         Transaction(()=>{
           long rev=long.Parse(Get("storyClock")??"0")+1;
           Put("storyClock",rev.ToString());
-          Exec("INSERT OR IGNORE INTO story(id) VALUES(?)",id);
           if(pin){
-            foreach(string member in group)Exec("UPDATE story SET p=0,pv=? WHERE id=? AND p=1",rev,member);
-            Exec("UPDATE story SET p=?,pv=? WHERE id=?",value,rev,id);
-          }else Exec("UPDATE story SET f=?,fv=? WHERE id=?",value,rev,id);
+            foreach(string member in oldPins)
+              if(member!=desired)Exec("UPDATE story SET p=0,pv=? WHERE id=?",rev,member);
+            if(value=="1"&&!oldPins.Contains(id)){
+              Exec("INSERT OR IGNORE INTO story(id) VALUES(?)",id);
+              Exec("UPDATE story SET p=1,pv=? WHERE id=?",rev,id);
+            }
+            for(int i=0;i<group.Length;i++)
+              if(oldPins.Contains(group[i])!=(group[i]==desired))versions[i]=rev;
+          }else{
+            Exec("INSERT OR IGNORE INTO story(id) VALUES(?)",id);
+            Exec("UPDATE story SET f=?,fv=? WHERE id=?",value,rev,id);
+          }
           result.ok=true;result.rev=rev;
         });
         return result;

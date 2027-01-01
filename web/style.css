@@ -781,7 +781,8 @@ input[type='text'],
 .inputlabel select {
   width: 39%;
 }
-#batchScope, #lanIp {width: 63%}
+#batchScope, #restoreScope, #lanIp {width: 63%}
+#scopeNote {color: var(--mint); margin: -6px 0 12px}
 #liveCard {text-align:center}
 #pairQR svg {display:block; margin:10px auto; width:min(246px,58vw,37vh);height:auto;border-radius:12px;background:#fff}
 #pairText {width:100%;user-select:text}

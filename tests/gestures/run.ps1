@@ -24,7 +24,7 @@ $java=Join-Path $Jdk bin\java.exe
 $sources=(Get-ChildItem "$android\src\*.java").FullName
 & "$Tools\aapt2.exe" link -I $Platform --manifest "$PSScriptRoot\AndroidManifest.xml" -o "$work\test.apk"
 Assert-GestureStep 'manifest'
-& "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$work\classes" @sources "$PSScriptRoot\GestureTest.java" "$PSScriptRoot\BackupQueueCheck.java" "$PSScriptRoot\DirectoryCheck.java"
+& "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$work\classes" @sources "$PSScriptRoot\GestureTest.java" "$PSScriptRoot\BackupQueueCheck.java" "$PSScriptRoot\DirectoryCheck.java" "$PSScriptRoot\ReviewCheck.java"
 Assert-GestureStep 'javac'
 & "$Jdk\bin\jar.exe" cf "$work\app.jar" -C "$work\classes" .
 Assert-GestureStep 'classes'
@@ -51,7 +51,8 @@ try{
     $result=& $Adb -s $Serial shell am instrument -w -r "$package/app.shizhen.lan.GestureTest"
     $result
     Assert-GestureStep 'instrumentation'
-    if(!($result -match 'PASS \| Android grid') -or !($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Gesture assertions failed'}
+    if(!($result -match 'PASS \| Android grid') -or !($result -match 'PASS \| Android review page') -or
+        !($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Gesture or review assertions failed'}
 }finally{
     & $Adb -s $Serial uninstall $package
 }

@@ -159,7 +159,7 @@ final class HomeSetup {
         long delay=p.getLong("nextDelay",0);
         String once=jobs.getPendingJob(BackupJob.MANUAL)!=null?"手动检查已安排":
             jobs.getPendingJob(BackupJob.ONCE)==null?"无":delay>0?"已安排，最短延时 "+delay/1000+" 秒":"已安排";
-        String diagnostic="拾帧 0.9.6-r9 · Android API "+Build.VERSION.SDK_INT+
+        String diagnostic="拾帧 0.9.6-r12 · Android API "+Build.VERSION.SDK_INT+
             "\n周期任务  "+(jobs.getPendingJob(BackupJob.PERIOD)==null?"未安排":"已安排")+
             "\n单次任务  "+once+
             "\nWi-Fi  "+(BackupJob.wireless(ui)==null?"不可用":"已连接")+

@@ -36,6 +36,9 @@ public final class Review extends Activity {
     SendPhotos sender;
     HomeSetup setup;
     int start,total,count,selected=-1;
+    // start, selected and the thumbnail arrays always refer to the same
+    // published page. Only a complete P response can switch that page.
+    int pendingStart,pendingSelection;
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     LinearLayout box(int orientation){
         LinearLayout v=new LinearLayout(this);v.setOrientation(orientation);v.setGravity(Gravity.CENTER_VERTICAL);return v;
@@ -82,7 +85,7 @@ public final class Review extends Activity {
     void home(String note){
         stopCamera();disconnect();setup=null;
         title("拾帧   /   手机选片",null);
-        state(note.isEmpty()?"本地图库   ·   0.9.6-r9 测试版":note);
+        state(note.isEmpty()?"本地图库   ·   0.9.6-r12 测试版":note);
         ScrollView scroll=new ScrollView(this);LinearLayout view=box(1);scroll.addView(view);root.addView(scroll,layout(-1,0,1));
         view.addView(button("我的相册   /   时间轴",MINT,()->{gallery=new Gallery(this);gallery.library();}));
         view.addView(text("旅行精选、场景和收藏，离线也能看。",13,DIM));
@@ -161,36 +164,57 @@ public final class Review extends Activity {
         if(sender!=null){sender.stop();sender=null;}
         main.removeCallbacks(poll);busy=false;loadingPage=false;linked=false;
         final Link old=link;link=null;if(old!=null)new Thread(old::close).start();
-        Arrays.fill(thumbs,null);Arrays.fill(marks,null);
+        Arrays.fill(thumbs,null);Arrays.fill(marks,null);Arrays.fill(initial,null);
+        start=total=count=0;selected=-1;
     }
     final Runnable poll=()->{if(foreground&&linked&&!busy&&link!=null)load(false);};
     void schedule(){main.removeCallbacks(poll);if(foreground&&linked)main.postDelayed(poll,3000);}
     String label(String v){return "keep".equals(v)?"已入选":"reject".equals(v)?"已剔除":"待复核";}
     int color(String v){return "keep".equals(v)?MINT:"reject".equals(v)?RED:GOLD;}
     String status(int i){return marks[i].isEmpty()?initial[i]:marks[i];}
+    static String checkedMark(String value,boolean manual)throws IOException{
+        if((manual&&value.isEmpty())||"keep".equals(value)||"reject".equals(value)||"review".equals(value))return value;
+        throw new IOException("选片状态异常");
+    }
     void failed(Link source){
         if(link!=source)return;
+        final int offset=loadingPage?pendingStart:start;
+        final int target=loadingPage?pendingSelection:selected;
         linked=false;busy=false;loadingPage=false;
         title("连接中断",()->home(""));state("未收到的操作不会自动重放");
         root.addView(text("请检查电脑端是否仍开启共享、局域网是否可达，以及系统时间是否准确。标记以重新连接后的电脑记录为准。",16,DIM));
-        gap(20);root.addView(button("重新连接",MINT,()->load(true)));gap(12);
+        gap(20);root.addView(button("重新连接",MINT,()->{
+            if(link==source&&!linked)requestPage(true,offset,target);
+        }));gap(12);
         root.addView(button("重新扫码",SURFACE,()->home("请在电脑端重新开启共享")));
     }
-    void load(boolean full){
-        if(busy||link==null)return;
-        busy=true;loadingPage=full;final Link l=link;final int offset=start;final boolean init=!linked;
-        if(full)state(init?"正在验证电脑身份…":"正在读取缩略图…");
+    void load(boolean full){requestPage(full,start,selected);}
+    void requestPage(boolean full,int offset,int target){
+        if(busy||link==null||(!full&&(!linked||offset!=start)))return;
+        busy=true;loadingPage=full;final Link l=link;final boolean init=!linked;
+        final int knownTotal=total;
+        final String[] expected=full?null:Arrays.copyOf(initial,count);
+        if(full){
+            pendingStart=offset;pendingSelection=target;
+            state(init?"正在验证电脑身份…":"正在读取第 "+(offset/12+1)+" 页…");
+        }
         worker.execute(()->{
             try{
                 JSONObject hi=init?new JSONObject(l.connect()):null;
                 if(init&&hi.getInt("protocol")!=5)throw new IOException();
-                int length=init?hi.getInt("count"):total;
+                int length=init?hi.getInt("count"):knownTotal;
+                if(length<1||length>30000||(knownTotal>0&&length!=knownTotal)||
+                    offset<0||offset>=length||offset%12!=0)throw new IOException();
                 JSONArray all=new JSONObject(l.call((full?"P ":"S ")+offset)).getJSONArray("items");
-                int n=all.length();if(n==0||n>12||length>30000||offset+n>length)throw new IOException();
+                int n=all.length();
+                if(n!=Math.min(12,length-offset)||target < -1||target>=n||
+                    (!full&&n!=expected.length))throw new IOException();
                 String[] values=new String[n],base=new String[n];Bitmap[] images=new Bitmap[n];
                 for(int i=0;i<n;i++){
                     JSONObject row=all.getJSONObject(i);if(row.getInt("index")!=offset+i)throw new IOException();
-                    values[i]=row.getString("mark");base[i]=row.getString("initial");
+                    values[i]=checkedMark(row.getString("mark"),true);
+                    base[i]=checkedMark(row.getString("initial"),false);
+                    if(!full&&!base[i].equals(expected[i]))throw new IOException();
                     if(full&&!row.isNull("thumb")){
                         byte[] b=android.util.Base64.decode(row.getString("thumb"),0);
                         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
@@ -202,10 +226,16 @@ public final class Review extends Activity {
                 main.post(()->{
                     if(link!=l)return;
                     boolean changed=false;
-                    for(int i=0;i<n;i++){
-                        changed|=!values[i].equals(marks[i]);marks[i]=values[i];initial[i]=base[i];
-                        if(full)thumbs[i]=images[i];
+                    if(full){
+                        start=offset;selected=pendingSelection;
+                        Arrays.fill(thumbs,null);Arrays.fill(marks,null);Arrays.fill(initial,null);
+                        System.arraycopy(images,0,thumbs,0,n);
+                        System.arraycopy(base,0,initial,0,n);
+                    }else{
+                        // Status-only updates must describe the visible page.
+                        for(int i=0;i<n;i++)changed|=!values[i].equals(marks[i]);
                     }
+                    System.arraycopy(values,0,marks,0,n);
                     count=n;total=length;busy=false;loadingPage=false;linked=true;
                     if(full||changed){draw();if(changed&&!full)toast("已同步电脑标记");}
                     schedule();
@@ -213,29 +243,42 @@ public final class Review extends Activity {
             }catch(Exception e){l.disconnect();main.post(()->failed(l));}
         });
     }
-    void change(String next){
-        if(!linked||selected<0)return;
+    void change(int index,String next){
+        if(!linked||selected<0||index!=start+selected)return;
         if(busy){toast("正在同步，请稍后再试");return;}
         final Link l=link;final int i=selected;final String prev=marks[i];
         if(prev.equals(next))return;
         busy=true;state("正在提交选片标记…");
-        final String command="M "+(start+i)+" "+(prev.isEmpty()?"-":prev)+" "+(next.isEmpty()?"-":next);
+        final String command="M "+index+" "+(prev.isEmpty()?"-":prev)+" "+(next.isEmpty()?"-":next);
         worker.execute(()->{
             try{
                 JSONObject reply=new JSONObject(l.call(command));boolean ok=reply.getBoolean("ok");
-                String value=reply.getString("mark");
+                String value=checkedMark(reply.getString("mark"),true);
                 main.post(()->{
                     if(link!=l)return;
-                    busy=false;marks[i]=value;draw();
-                    if(!ok)new AlertDialog.Builder(this).setTitle("电脑端已改标").setMessage("没有覆盖新结果。已显示最新标记，请确认后重新选择。").setPositiveButton("知道了",null).show();
-                    else state("已同步到电脑   ·   "+label(status(i)));
+                    busy=false;
+                    if(start+i!=index){load(false);return;}
+                    marks[i]=value;draw();
+                    String item="第 "+(index+1)+" 张";
+                    if(!ok)new AlertDialog.Builder(this).setTitle(item+"已在电脑端改标")
+                        .setMessage("已保留电脑端的「"+label(status(i))+"」。请查看该照片后再选择。")
+                        .setPositiveButton("知道了",null).show();
+                    else if(selected==i)state("已同步到电脑   ·   "+(value.isEmpty()?"初筛":"手动")+" · "+label(status(i)));
+                    else toast(item+"已同步 · "+label(status(i)));
                     schedule();
                 });
             }catch(Exception e){l.disconnect();main.post(()->failed(l));}
         });
     }
+    void backToGrid(){
+        selected=-1;
+        if(loadingPage)pendingSelection=-1;
+        draw();
+        if(loadingPage)state("正在读取第 "+(pendingStart/12+1)+" 页…");
+    }
     void draw(){
-        title(selected<0?"拾帧   /   "+total+" 张":(start+selected+1)+" / "+total,()->{if(selected>=0){selected=-1;draw();}else home("已断开手机连接");});
+        final int pageStart=start;
+        title(selected<0?"拾帧   /   "+total+" 张":(start+selected+1)+" / "+total,()->{if(selected>=0)backToGrid();else home("已断开手机连接");});
         state(selected<0?"已连接   ·   点开照片开始选片":"缩略图   ·   "+(marks[selected].isEmpty()?"初筛":"手动")+" · "+label(status(selected)));
         if(selected<0){
             LinearLayout grid=box(1);root.addView(grid,layout(-1,0,1));
@@ -249,7 +292,7 @@ public final class Review extends Activity {
                     ImageView pic=new ImageView(this);pic.setScaleType(ImageView.ScaleType.CENTER_CROP);pic.setImageBitmap(thumbs[i]);cell.addView(pic);
                     TextView badge=text((start+i+1)+"  "+label(status(i)),11,color(status(i)));badge.setBackgroundColor(0xbb101318);
                     cell.addView(badge,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
-                    cell.setOnClickListener(v->{if(!loadingPage){selected=i;draw();}});
+                    cell.setOnClickListener(v->{if(linked&&!loadingPage&&start==pageStart&&selected<0){selected=i;draw();}});
                 }
             }
         }else{
@@ -257,9 +300,10 @@ public final class Review extends Activity {
             pic.setContentDescription("第 "+(start+selected+1)+" 张");root.addView(pic,layout(-1,0,1));
             root.addView(text("仅同步标记，剔除不会删除原片",12,DIM));
             LinearLayout actions=box(0);root.addView(actions);
-            add(actions,button("入选",MINT,()->change("keep")));add(actions,button("复核",GOLD,()->change("review")));
-            add(actions,button("剔除",RED,()->change("reject")));
-            root.addView(button("恢复电脑初筛",SURFACE,()->change("")));
+            final int index=start+selected;
+            add(actions,button("入选",MINT,()->change(index,"keep")));add(actions,button("复核",GOLD,()->change(index,"review")));
+            add(actions,button("剔除",RED,()->change(index,"reject")));
+            root.addView(button("恢复电脑初筛",SURFACE,()->change(index,"")));
         }
         gap(6);LinearLayout nav=box(0);root.addView(nav);
         add(nav,button(selected<0?"上一页":"上一张",SURFACE,()->move(-1)));
@@ -270,7 +314,7 @@ public final class Review extends Activity {
                 new AlertDialog.Builder(this).setTitle("跳转到页").setView(field).setNegativeButton("取消",null).setPositiveButton("跳转",(d,w)->{
                     try{int n=Integer.parseInt(field.getText().toString());
                         if(n<1||n>(total+11)/12)throw new NumberFormatException();
-                        if(!busy&&linked){start=(n-1)*12;load(true);}else toast("正在同步，请稍后再试");
+                        if(!busy&&linked)requestPage(true,(n-1)*12,-1);else toast("正在同步，请稍后再试");
                     }catch(NumberFormatException e){toast("请输入有效页码");}
                 }).show();
             });add(nav,page);
@@ -278,12 +322,13 @@ public final class Review extends Activity {
         add(nav,button(selected<0?"下一页":"下一张",SURFACE,()->move(1)));
     }
     void move(int d){
-        if(busy)return;
+        if(busy||!linked)return;
         int dest=selected<0?start+d*12:start+selected+d;
         if(dest<0||dest>=total)return;
         int offset=dest/12*12;
-        if(selected>=0)selected=dest%12;
-        if(start!=offset){start=offset;load(true);}else draw();
+        int target=selected<0?-1:dest%12;
+        if(start!=offset)requestPage(true,offset,target);
+        else{selected=target;draw();}
     }
     @Override protected void onActivityResult(int request,int result,android.content.Intent data){
         super.onActivityResult(request,result,data);
@@ -307,7 +352,7 @@ public final class Review extends Activity {
         if(gallery!=null){gallery.back();return;}
         if(setup!=null){home("");return;}
         if(sender!=null){sender.back();return;}
-        if(link!=null&&linked&&selected>=0){selected=-1;draw();}
+        if(link!=null&&linked&&selected>=0)backToGrid();
         else if(link!=null||camera!=null)home("");else super.onBackPressed();
     }
     @Override protected void onResume(){super.onResume();foreground=true;schedule();if(setup!=null)setup.resume();}

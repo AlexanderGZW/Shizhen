@@ -42,6 +42,7 @@ public final class GestureTest extends Instrumentation {
             DirectoryCheck.gallery(getTargetContext());
             ui=(Review)startActivitySync(new Intent().setClassName(getTargetContext(),Review.class.getName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            ReviewCheck.run(this);
             main(()->{
                 ui.getSharedPreferences("gallery_layout",0).edit().putInt("grid",4).apply();
                 gallery=ui.gallery=new Gallery(ui);
@@ -59,7 +60,7 @@ public final class GestureTest extends Instrumentation {
             refreshCheck();
             if(failures.length()>0)throw new AssertionError(failures.toString());
             BackupQueueCheck.run(getTargetContext());
-            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices");
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));

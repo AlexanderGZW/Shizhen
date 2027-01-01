@@ -4,7 +4,7 @@ import { viewOriginal, OriginalError } from './original.js';
 let virtualGrid;
 import qrcode from './lib/qrcode.js';
 import glyphs from './icons.js';
-import { exactCopies, photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
+import { exactCopies, rejectedCopies, photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
 import { db, loadAlbum, encode, migrate, canSharePhoto, requireVerification } from './library.js';
 
 const $ = (id) => document.getElementById(id),
@@ -48,6 +48,7 @@ const navs = {
   blur: ['Focus', '疑似失焦'],
   duplicate: ['Copy', '相似与重复'],
   copies: ['Layers', '相同原片'],
+  rejected: ['TriangleAlert', '整组已剔除'],
   verify: ['ShieldCheck', '原片待核验'],
 };
 const bridge = window.chrome?.webview;
@@ -59,6 +60,7 @@ const dialog = $('dialog'),
   viewer = $('viewer');
 let all = [],
   copies = exactCopies([]),
+  rejected = rejectedCopies(copies),
   examples = [],
   rows = [],
   scenes = [],
@@ -121,7 +123,7 @@ const btn = (a, s, ic = '', style = 'btn', attr = '') =>
 const sq = (a, ic, t) => btn(a, '', ic, 'square', `title="${t}" aria-label="${t}"`);
 function refresh() {
   ({ scenes, bursts } = organize(rows, limit, density, grouping));
-  copies = exactCopies(rows);
+  copies = exactCopies(rows, album === 'demo');
   render();
 }
 // A pick quota never changes the scene boundaries, quality or copy index.
@@ -198,6 +200,8 @@ function listFor(id) {
       return rows.filter(p => p.needsCheck || p.fail || p.embedded);
     case 'copies':
       return copies.photos;
+    case 'rejected':
+      return rejected.photos;
     case 'duplicate':
       return rows.filter((p) => p.reasons.some((t) => t === '完全重复' || t === '高度相似'));
     case 'burst':
@@ -210,7 +214,8 @@ function listFor(id) {
 }
 function side() {
   const nav = (id) => {
-    let n = id === 'scenes' ? scenes.length : id === 'burst' ? bursts.length : listFor(id).length;
+    const n = id === 'rejected' ? rejected.groups.size + ' 组' :
+      id === 'scenes' ? scenes.length : id === 'burst' ? bursts.length : listFor(id).length;
     return `<button data-a="page" data-id="${id}" class="row ${page === id ? 'active' : ''}">${icon(navs[id][0], 19)}<span>${navs[id][1]}</span><small>${n}</small></button>`;
   };
   const albums = [...new Set(all.map((p) => p.album))].sort().reverse();
@@ -221,16 +226,34 @@ function side() {
     ${pending ? btn('task', '继续扫描 · ' + pending.done + '/' + pending.total, 'Play', 'btn resume') : ''}
     <div class="sidenav">
     <h4>照片库</h4>${['all', 'scenes', 'picks', 'favorites', 'burst'].map(nav).join('')}
-    <h4>智能筛查</h4>${['eyes', 'blur', 'duplicate', 'copies', 'verify'].map(nav).join('')}
+    <h4>智能筛查</h4>${['eyes', 'blur', 'duplicate', 'copies'].map(nav).join('')}
+    ${rejected.groups.size || page === 'rejected' ? nav('rejected') : ''}${nav('verify')}
     <h4>相册</h4>${all.length ? lib('*') : ''}${albums.map(lib).join('')}${lib('demo')}
     </div>
     <div class="asidefoot">
     ${btn('nas', '网盘与 NAS', 'Cloud', 'row nas')}
     <div class="private">${icon('ShieldCheck', 18)} <span>${session?.inbox ? '正在接收原片' : session ? '局域网共享中' : home.active ? '家庭备份接收中' : home.paired ? '家庭备份已暂停' : '仅在本机处理'}</span> ${sq('settings', 'Settings2', '偏好设置')}</div></div>`;
 }
+const copyPage = () => page === 'copies' || page === 'rejected';
+function copyAlert() {
+  return `${icon('TriangleAlert', 17)}<span>本相册有 ${rejected.groups.size} 组相同原片全部标为剔除，原片仍保留。</span>
+    ${btn('checkRejected', '查看这些组', '', 'link')}`;
+}
+function updateCopyAlerts() {
+  const banner = $('copyAlert');
+  banner.hidden = !rejected.groups.size || !['all', 'copies', 'duplicate'].includes(page);
+  banner.innerHTML = banner.hidden ? '' : copyAlert();
+  const notice = $('exportCopyAlert');
+  if (notice) {
+    notice.hidden = !rejected.groups.size;
+    notice.innerHTML = notice.hidden ? '' : copyAlert();
+  }
+}
 function header() {
   const outdated = rows.filter(p => p.needsCheck).length;
-  const info = page === 'copies'
+  const info = page === 'rejected'
+    ? `${rejected.groups.size} 组 · ${rejected.photos.length} 张 · 改为已入选或待复核后，本组移出此页`
+    : page === 'copies'
     ? `${copies.count} 组 · 跨相册 ${copies.cross} 组 · 多余副本约 ${(copies.bytes / 1048576).toFixed(1)} MB · 仅作对比`
     : page === 'verify' || outdated
       ? `${outdated ? outdated + ' 张原片待核验' : '仅预览或未读取'} · 原片核验后可导出和恢复`
@@ -249,12 +272,16 @@ function render() {
   virtualGrid?.close();
   virtualGrid = null;
   const scroll = content.scrollTop;
+  rejected = rejectedCopies(copies);
+  updateCopyAlerts();
   side();
   header();
   let base = listFor(page);
   if (canFind() && findInput.value.trim()) base = base.filter(photoFilter(findInput.value));
   let groups = (page === 'scenes' && !group) || page === 'burst' || page === 'picks';
-  const tabs = ['all', 'keep', 'review', 'reject']
+  const tabs = page === 'rejected'
+    ? btn('page', '查看所有相同原片', 'Layers', 'link', 'data-id="copies"')
+    : ['all', 'keep', 'review', 'reject']
     .map((key) => {
       const n = key === 'all' ? base.length : base.filter((p) => status(p) === key).length;
       return `<button data-a="tab" class="tab ${tab === key ? 'on' : ''}" data-id="${key}">${key === 'all' ? '' : `<b class="dot ${key}"></b>`}${label[key] || '全部'}<small>${n}</small></button>`;
@@ -277,7 +304,7 @@ function render() {
   ${
     groups
       ? tuning
-      : page === 'copies' ? '<span>按内容分组</span>' : `<label class="sort">${icon(sort === 'reverse' ? 'ArrowUpWideNarrow' : 'ArrowDownWideNarrow', 16)}<select id="sort" aria-label="照片排序">
+      : copyPage() ? '<span>按内容分组</span>' : `<label class="sort">${icon(sort === 'reverse' ? 'ArrowUpWideNarrow' : 'ArrowDownWideNarrow', 16)}<select id="sort" aria-label="照片排序">
     ${Object.entries({ time: '时间正序', reverse: '时间倒序', name: '文件名', quality: '清晰度' })
       .map(([k, v]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${v}</option>`)
       .join('')}</select>${icon('ChevronDown', 13)}</label><span class="divider"></span>`
@@ -286,21 +313,23 @@ function render() {
   subset = base.filter((p) => groups || tab === 'all' || status(p) === tab);
   if (!groups) {
     $('findCount').textContent = '当前筛选 ' + subset.length + ' 张';
-    if (page !== 'copies' && sort === 'reverse') subset.reverse();
-    if (page !== 'copies' && sort === 'name') subset.sort((a, b) => byName.compare(a.name, b.name));
-    if (page !== 'copies' && sort === 'quality') subset.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
+    if (!copyPage() && sort === 'reverse') subset.reverse();
+    if (!copyPage() && sort === 'name') subset.sort((a, b) => byName.compare(a.name, b.name));
+    if (!copyPage() && sort === 'quality') subset.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
   }
   content.style.setProperty('--cols', columns);
   $('pages')?.remove();
   if (!subset.length) {
     const msg =
-      page === 'picks'
-        ? '有照片入选后，这里会自动生成精选'
-        : page === 'burst'
-          ? '还没有找到相似连拍'
-          : tab !== 'all'
-            ? '这个分类下暂无照片'
-            : '没有符合条件的照片';
+      page === 'rejected' && !rejected.groups.size
+        ? '暂无整组被剔除的相同原片'
+        : page === 'picks'
+          ? '有照片入选后，这里会自动生成精选'
+          : page === 'burst'
+            ? '还没有找到相似连拍'
+            : tab !== 'all'
+              ? '这个分类下暂无照片'
+              : '没有符合条件的照片';
     content.innerHTML = `<div class="empty">${icon('Images', 42)}<h3>${msg}</h3>${btn('backall', '查看全部照片', 'ArrowLeft')}</div>`;
   } else if (page === 'scenes' && !group) {
     mount(
@@ -376,8 +405,9 @@ function card(p, story = false) {
     ${p.favorite ? '<span style="position:absolute;left:12px;bottom:36px;color:#ff9b9b;text-shadow:0 1px 4px #111;font-size:21px">♥</span>' : ''}
     <div class="flags">${badge(p)}${reason ? `<span>${reason}</span>` : ''}</div>
     ${p.feature ? `<div class="star" title="旅行精选">${icon('Sparkles', 18)}</div>` : ''}
-    <div class="caption"><span>${page === 'copies' ? '第 ' + copies.group.get(p.hash) + ' 组 · ' + esc(p.name) + ' · ' + esc(p.albumTitle || p.folder) : story ? (p.uncertain ? '时间待确认' : date(p.time, false)) + ' · ' + esc(p.pickReason) : esc(p.name)}</span>
-    ${p.burst ? `<button data-a="compare" data-id="${p.id}" title="展开同步对比">${icon('Layers', 14)} ${bursts[p.burst - 1].length}</button>` : ''}</div>
+    <div class="caption"><span>${copyPage() ? '第 ' + copies.group.get(p.hash) + ' 组 · ' + esc(p.name) + ' · ' + esc(p.albumTitle || p.folder) : story ? (p.uncertain ? '时间待确认' : date(p.time, false)) + ' · ' + esc(p.pickReason) : esc(p.name)}</span>
+    ${copyPage() ? `<button data-a="compareCopies" data-id="${p.id}" title="只对比这组相同原片">${icon('Layers', 14)} ${copies.members.get(p.hash).length}</button>` :
+      p.burst ? `<button data-a="compare" data-id="${p.id}" title="展开同步对比">${icon('Layers', 14)} ${bursts[p.burst - 1].length}</button>` : ''}</div>
   </article>`;
 }
 function applyStory(change) {
@@ -415,42 +445,70 @@ function remember() {
     localStorage.exampleMarks = JSON.stringify(Object.fromEntries(examples.map((p) => [p.id, p.mark || ''])));
   }
 }
+const pendingMarks = new WeakMap();
+function rejectedCount(p) {
+  return rejected.groups.has(p.hash) && copies.members.get(p.hash).includes(p) ? rejected.groups.get(p.hash) : 0;
+}
+function markMessage(p, message) {
+  const n = rejectedCount(p);
+  return n ? `${message} · 本组 ${n} 份均已剔除，原片仍保留` : message;
+}
 async function setMark(p, value, undo = false) {
   if (!p || (status(p) === value && !undo && p.mark)) return;
+  const entry = { p, mark: p.mark, after: value || '' };
   if (!undo) {
-    history.push({ p, mark: p.mark });
+    history.push(entry);
     if (history.length > 100) history.shift();
   }
-  const previous = p.mark;
-  p.mark = value || '';
+  p.mark = entry.after;
   feature(scenes, limit, density);
   remember();
   if (album !== 'demo') {
+    pendingMarks.set(p, entry);
+    const current = () => pendingMarks.get(p) === entry && lookup(p.id) === p;
     try {
-      await db('mark', { id: p.id, value: p.mark, before: previous || '' });
+      await db('mark', { id: p.id, value: p.mark, before: entry.mark || '' });
+      if (!current()) return;
     } catch (e) {
-      p.mark = await db('markOf', { id: p.id }).catch(() => previous);
+      // The phone may already have removed this entry from history. A pop
+      // here could discard a successful edit to an unrelated photo.
+      history = history.filter(h => h !== entry);
+      if (!current()) return;
+      const saved = await db('markOf', { id: p.id }).catch(() => entry.mark);
+      if (!current()) return;
+      p.mark = saved;
+      if (saved !== entry.mark) history = history.filter(h => h.p !== p);
       feature(scenes, limit, density);
-      if (!undo) history.pop();
       render();
       if (focus) refreshMarks();
       notify(e.message || '无法保存到本机，请检查可用空间');
       return;
+    } finally {
+      if (pendingMarks.get(p) === entry) pendingMarks.delete(p);
     }
   }
   render();
   if (focus) refreshMarks();
-  notify(undo ? '已撤销上次标记' : label[status(p)] + ' · ' + p.name, !undo);
+  notify(markMessage(p, undo ? '已撤销上次标记' : label[status(p)] + ' · ' + p.name), history.at(-1) === entry);
 }
 function undo() {
-  let h = history.pop();
-  if (h) setMark(h.p, h.mark, true);
+  const h = history.pop();
+  if (!h) return;
+  if (lookup(h.p.id) !== h.p || h.p.mark !== h.after) {
+    history = history.filter(item => item.p !== h.p);
+    render();
+    if (focus) refreshMarks();
+    return notify('标记已变化，未覆盖新选择');
+  }
+  setMark(h.p, h.mark, true);
 }
 
 function show(p, compare = false, preserve = false) {
   if (!p) return;
-  if (compare && !bursts[p.burst - 1]) compare = false;
-  if (!preserve) queue = compare ? bursts[p.burst - 1].slice() : subset.slice();
+  const exact = compare === 'copies';
+  const matches = exact ? copies.members.get(p.hash) : bursts[p.burst - 1];
+  if (compare && !matches?.includes(p)) return;
+  if (!preserve) queue = compare ? matches.slice() : subset.slice();
   focus = p;
   mode = compare ? 'pair' : 'one';
   faceIdx = Math.max(
@@ -462,7 +520,7 @@ function show(p, compare = false, preserve = false) {
   zoom = 1;
   dx = dy = 0;
   position = queue.indexOf(p);
-  drawViewer();
+  drawViewer(exact);
 }
 function closeViewer() {
   releasePanes();
@@ -531,17 +589,17 @@ function pane(p) {
     ${p.preview ? '<span class="preview">' + (p.needsCheck ? '原片待核验 · 缓存缩略图' : '预览图') + '</span>' : ''}
   </div>`;
 }
-function drawViewer() {
+function drawViewer(exact) {
   releasePanes();
   let p = focus,
     dual = mode === 'pair';
   viewer.innerHTML = `<div class="viewhead"><div class="line">${btn('exit', '返回', 'ArrowLeft', 'btn ghost')}<span class="divider"></span>
-    <strong title="${esc(p.name)}">${dual ? '连拍对比' : esc(p.name)}</strong>
+    <strong title="${esc(p.name)}">${exact ? '相同原片对比' : dual ? '连拍对比' : esc(p.name)}</strong>
     <small>${position + 1} / ${queue.length}</small></div>
     <div class="tools">${dual ? `<span class="sync">${icon('Link2', 15)} 同步缩放</span>` : ''}
       ${sq('minus', 'ZoomOut', '缩小')}<button data-a="reset" id="ratio" title="恢复适应窗口">适应</button>${sq('plus', 'ZoomIn', '放大')}<span class="divider"></span>
       ${sq('prev', 'ChevronLeft', '上一张 (←)')}${sq('next', 'ChevronRight', '下一张 (→)')}${sq('exit', 'X', '退出 (Esc)')}</div></div>
-    <div class="workspace ${dual ? 'dual' : ''}">
+    <div class="workspace ${dual ? 'dual' : ''}${exact ? ' copyPair' : ''}">
       ${dual ? pair.map(pane).join('') : `<div class="inspect">${details(p)}</div>${pane(p)}`}
     </div>
     <div class="markbar"><span id="selection"></span><div id="markrow"></div>
@@ -624,14 +682,29 @@ function refreshMarks() {
     btn('favorite', p.favorite ? '取消收藏' : '收藏', 'Heart', p.favorite ? 'btn prime' : 'btn') +
     (album === '*' ? '' : btn('pin', p.pinned ? '解除固定' : '设为代表', 'Star', p.pinned ? 'btn prime' : 'btn'));
   if ($('pickWhy')) $('pickWhy').textContent = p.pickReason || '未选为代表照';
-  $('selection').innerHTML = `${badge(p)}<span>${esc(p.name)}</span>${p.mark ? '<em>手动</em>' : ''}`;
+  const n = rejectedCount(p), exact = viewer.querySelector('.copyPair');
+  let selection = `<span>${esc(p.name)}</span>${p.mark ? '<em>手动</em>' : ''}`;
+  if (n) selection = exact
+    ? `<span class="copyWarning">${n} 份全剔除 · 原片仍保留</span>`
+    : `<button class="copyWarning" data-a="compareCopies" data-id="${p.id}" title="原片仍保留。点击对比同组文件">${n} 份全剔除 · 对比</button>`;
+  $('selection').innerHTML = badge(p) + selection;
+  viewer.querySelector('[data-a="undo"]').disabled = !history.length;
   $('markrow').innerHTML = markRow(p);
   $('film').innerHTML = film();
   $('film').querySelector('.selected')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   viewer.querySelectorAll('.pane').forEach((el) => {
     el.classList.toggle('focus', el.dataset.pane === p.id);
+    const photo = lookup(el.dataset.pane);
+    if (exact) {
+      const folder = photo.folder || photo.albumTitle || '';
+      const name = photo.name + (folder ? ' · ' + folder : '');
+      el.title = photo.path || name;
+      const origin = photo.needsCheck ? '待核验' : photo.mark ? '手动' : '初筛';
+      el.querySelector('.paneinfo').innerHTML = badge(photo) + '<span>' + esc(name) + '</span><em>' + origin + '</em>';
+      return;
+    }
     const b = el.querySelector('.badge');
-    if (b) b.outerHTML = badge(lookup(el.dataset.pane));
+    if (b) b.outerHTML = badge(photo);
   });
 }
 function moveTo(p) {
@@ -1348,12 +1421,13 @@ function syncEvent(m) {
   if (m.action === 'remote') {
     const p = lookup(m.id);
     if (!p) return;
+    pendingMarks.delete(p);
     p.mark = m.mark;
     history = history.filter((h) => h.p !== p);
     feature(scenes, limit, density);
     render();
     if (focus) refreshMarks();
-    notify('手机已同步 · ' + label[status(p)]);
+    notify(markMessage(p, '手机已同步 · ' + label[status(p)]));
     return;
   }
   if (m.action === 'ended' || m.action === 'expired') {
@@ -1375,6 +1449,7 @@ function syncEvent(m) {
 function exportPanel() {
   modal(
     '导出与恢复',
+    '<div id="exportCopyAlert" role="status" hidden></div>' +
     (album === 'demo'
       ? ''
       : scopeSelect(false) +
@@ -1389,6 +1464,7 @@ function exportPanel() {
           '<p>保留最近 500 次手动改标，含手机操作。移除图库记录时对应历史也会移除。</p>'),
     btn('close', '关闭'),
   );
+  updateCopyAlerts();
 }
 async function copyOriginals() {
   const photos = chosen($('batchScope').value).filter((p) => p.verified);
@@ -1447,12 +1523,15 @@ async function confirmRestore() {
   try {
     const r = await db('undoMark', { editSeq: restoring });
     const p = lookup(r.id);
-    if (p) p.mark = r.mark;
+    if (p) {
+      pendingMarks.delete(p);
+      p.mark = r.mark;
+    }
     history = [];
     feature(scenes, limit, density);
     render();
     dialog.close();
-    notify('已撤销最近一次标记');
+    notify(p ? markMessage(p, '已撤销最近一次标记') : '已撤销最近一次标记');
   } catch (e) {
     dialog.close();
     notify(e.message);
@@ -1506,7 +1585,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r10</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r11</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1573,6 +1652,10 @@ document.addEventListener('click', async (e) => {
     case 'page':
       changePage(id);
       break;
+    case 'checkRejected':
+      if (dialog.open) dialog.close();
+      changePage('rejected');
+      break;
     case 'scenes':
       changePage('scenes');
       break;
@@ -1603,6 +1686,9 @@ document.addEventListener('click', async (e) => {
       break;
     case 'compare':
       show(lookup(id), true);
+      break;
+    case 'compareCopies':
+      show(lookup(id), 'copies');
       break;
     case 'film':
       moveTo(lookup(id));

@@ -577,22 +577,38 @@ function visualTwin(p, index, bursts) {
 }
 // Exact content groups are independent of scene heuristics and mark edits.
 // Never count preview hashes, unreadable rows, or unverified legacy entries.
-export function exactCopies(rows) {
-  const byHash = new Map(), photos = [], group = new Map();
+export function exactCopies(rows, demo = false) {
+  const byHash = new Map(), photos = [], group = new Map(), members = new Map();
   let bytes = 0, cross = 0;
   for (const p of rows) {
-    if (!p.verified || p.needsCheck || p.preview || p.fail || !/^[0-9a-f]{64}$/.test(p.hash)) continue;
+    // Only the built-in album uses the bundled sample manifest instead of a
+    // catalog verification flag. Never promote its rows to verified originals.
+    const sample = demo && Number.isInteger(p.sample) && p.verified == null;
+    if ((!sample && !p.verified) || p.needsCheck || p.preview || p.fail || !/^[0-9a-f]{64}$/.test(p.hash)) continue;
     if (!byHash.has(p.hash)) byHash.set(p.hash, []);
     byHash.get(p.hash).push(p);
   }
   for (const [hash, matches] of byHash) {
     if (matches.length < 2) continue;
     group.set(hash, group.size + 1);
+    members.set(hash, matches);
     if (matches.some(p => p.album !== matches[0].album)) cross++;
     bytes += (matches.length - 1) * matches[0].size;
     for (const p of matches) photos.push(p);
   }
-  return { photos, count: group.size, group, bytes, cross };
+  return { photos, count: group.size, group, members, bytes, cross };
+}
+// Use the entire open album, never the current search results or phone share.
+// The warning reflects manual decisions without changing the original auto
+// values shared with the phone. Clearing a mark must remain reversible.
+export function rejectedCopies(copies) {
+  const groups = new Map(), photos = [];
+  for (const [hash, matches] of copies.members) {
+    if (!matches.every(p => status(p) === 'reject')) continue;
+    groups.set(hash, matches.length);
+    for (const p of matches) photos.push(p);
+  }
+  return { groups, photos };
 }
 export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   const now = Date.now();

@@ -1,6 +1,7 @@
 // Read only the bundled sample identifiers. Do not reuse the precomputed
 // faces, embeddings, sharpness, predictions or labels in sample.json.
 (async () => {
+  await checkReviewUI();
   const engine = await import('./engine.js');
   const manifest = await (await fetch('./sample.json')).json();
   const photos = [];
@@ -35,5 +36,6 @@
   if (!local) throw Error('No within-scene visual matches');
   window.chrome.webview.postMessage('PASS | vision CPU inference on ' + photos.length +
     ' bundled photos, ' + faces.length + ' face detections, ' + local +
-    ' local matches, GPS and date separation (smoke test only)');
+    ' local matches, GPS and date separation (smoke test only)\n' +
+    'PASS | WebView2 exact pair, group warning, simulated phone conflict, unrelated undo and reset');
 })().catch(e => window.chrome.webview.postMessage('FAIL | vision ' + e.message));

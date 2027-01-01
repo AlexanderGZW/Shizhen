@@ -356,6 +356,51 @@ h1,
   padding: 0 var(--pad) 18px;
   gap: 10px;
 }
+#copyAlert,
+#exportCopyAlert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 14px;
+  margin: 0 var(--pad) 15px;
+  color: #ffd396;
+  background: #34291c;
+  border: 1px solid #634826;
+  border-radius: 9px;
+}
+#exportCopyAlert {
+  margin: 10px 0;
+}
+#copyAlert span,
+#exportCopyAlert span {
+  flex: 1;
+}
+.row[data-id="rejected"]:not(.active),
+.row[data-id="rejected"]:not(.active) :is(svg, small),
+.copyWarning {
+  color: #ffd396;
+}
+.copyWarning {
+  font-size: 13px;
+  white-space: normal;
+  text-align: left;
+}
+button.copyWarning:hover {
+  text-decoration: underline;
+}
+.copyPair .paneinfo {
+  max-width: calc(100% - 30px);
+}
+.copyPair .paneinfo span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.copyPair .paneinfo em {
+  flex-shrink: 0;
+}
 .tabs {
   gap: 4px;
 }

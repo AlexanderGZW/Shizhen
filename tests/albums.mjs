@@ -32,7 +32,7 @@ globalThis.window = { chrome: { webview: {
   },
 } } };
 try {
-  const { loadAlbum } = await import('../web/library.js');
+  const { loadAlbum, requireVerification, canSharePhoto } = await import('../web/library.js');
   const photos = await loadAlbum('T');
   assert.equal(photos.length, 387);
   assert.deepEqual([...photos[0].emb], [0, 127, -128, -1]);
@@ -56,6 +56,15 @@ try {
   const [legacy] = await loadAlbum('legacy');
   assert.deepEqual(legacy.emb, photos[0].emb);
   assert.notEqual(legacy.emb, photos[0].emb);
+  const p = photos[1], change = { id: p.id, digest: p.hash };
+  assert.ok(canSharePhoto(p) && !canSharePhoto(pending) && canSharePhoto({ preview: true }));
+  assert.equal(requireVerification(p, { ...change, digest: 'b'.repeat(64) }), false);
+  assert.equal(requireVerification(photos[0], change), false);
+  assert.equal(requireVerification(p, change), true);
+  assert.equal(requireVerification(p, change), false);
+  assert.ok(!p.verified && p.needsCheck && !canSharePhoto(p) && p.preview && !p.embedded);
+  assert.deepEqual([p.hash, p.emb, p.pixels, p.faces, p.blink], [null, null, null, [], false]);
+  assert.ok(p.favorite && p.mark === 'keep' && photos[0].verified && photos[0].emb && photos[0].hash);
   console.log('PASS | WebView pages, signed vectors, per-file edits, pending and legacy records');
 } finally {
   if (previous === undefined) delete globalThis.window;

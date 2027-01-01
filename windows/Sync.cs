@@ -92,6 +92,10 @@ namespace Shizhen {
     volatile bool disposed;
     public readonly string code;
     public bool Stopped {get{return disposed;}}
+    internal bool IncludesSource(string id){
+      if(disposed||receiver!=null||home!=null)return false;
+      return grant==null?ids.Contains(id):grant.Any(item=>!item.backup&&item.id==id);
+    }
     public SyncSession(Catalog db,Port adapter,string[] list,string[] labels,Action<string,string,string> callback,Inbox inbox=null,BackupStore backup=null,string gallery=null,string journey=null,RestoreEntry[] restore=null){
       home=backup;
       receiver=inbox;
@@ -123,6 +127,8 @@ namespace Shizhen {
         if(journey==null)snapshot=Opaque(String.Join(",",list)+"|"+String.Join(",",labels));
       }else if(grant==null&&inbox==null&&(list.Length==0||list.Length>30000||labels.Length!=list.Length||labels.Any(s=>s!="keep"&&s!="review"&&s!="reject")
         ||list.Distinct().Count()!=list.Length))throw new IOException("请选择 1 至 30000 张照片。");
+      if(inbox==null&&backup==null&&!db.CanShare(list,grant))
+        throw new IOException("照片核验状态已变化，请刷新相册并重新选择共享范围。");
       catalog=db;ids=list;auto=labels;signal=callback;
       host=IPAddress.Parse(adapter.ip);mask=adapter.mask.GetAddressBytes();
       var saved=home==null?null:home.record;

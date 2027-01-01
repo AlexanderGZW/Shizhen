@@ -71,6 +71,26 @@ export function encode(p) {
     miss: !!(p.noFace || p.noScene),
   };
 }
+export function canSharePhoto(p) {
+  return !p.fail && !p.needsCheck;
+}
+export function requireVerification(p, change) {
+  if (change && (!p?.verified || !change.digest || p.id !== change.id ||
+      p.hash?.toLowerCase() !== change.digest.toLowerCase())) return false;
+  // Other paths can share these vectors. Detach only this photo, without
+  // touching the shared arrays or the user's decisions.
+  p.verified = false;
+  p.needsCheck = p.preview = true;
+  p.reimport = !!change?.reimport;
+  p.embedded = false;
+  p.faces = [];
+  p.emb = p.pixels = p.hash = p.loc = null;
+  p.blink = p.blur = p.exif = false;
+  p.time = p.modified || 0;
+  p.camera = '';
+  p.width = p.height = 0;
+  return true;
+}
 export async function loadAlbum(key) {
   let list = [],
     after = '';
@@ -86,11 +106,7 @@ export async function loadAlbum(key) {
       p.needsCheck = quality === '-1';
       p.verified = quality === '2';
       if (p.needsCheck) {
-        p.preview = true;
-        p.embedded = false;
-        p.faces = [];
-        p.emb = p.pixels = p.hash = null;
-        p.blink = p.blur = false;
+        requireVerification(p);
       } else {
         let cached = vectors.get(meta);
         if (!cached) {

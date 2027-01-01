@@ -18,8 +18,7 @@ namespace Shizhen {
       byte[] buffer=new byte[131072];
       for(int i=0;i<ids.Length;i++){
         if(stop()){report.stopped=true;break;}
-        string id=ids[i],hash;
-        lock(this)hash=One("SELECT token FROM photos JOIN analysis USING(token) WHERE id=? AND quality=2",id);
+        string id=ids[i],hash=VerifiedDigest(id);
         var item=Source(id);
         if(item==null||hash==null||hash.Length!=64){report.skipped++;continue;}
         string temp=Path.Combine(dir,Guid.NewGuid().ToString("N")+".part");

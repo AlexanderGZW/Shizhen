@@ -141,7 +141,11 @@ namespace Shizhen {
       lock(this)return One("SELECT 1 FROM analysis WHERE token=? AND quality=2 AND "+CurrentPortrait,hash)!=null;
     }
     void Sweep(){
-      Exec("DELETE FROM analysis WHERE NOT EXISTS(SELECT 1 FROM photos WHERE photos.token=analysis.token)");
+      // Do not cascade away a human assessment during an unrelated import
+      // while the only remaining copy of its original is awaiting a recheck.
+      Exec("DELETE FROM analysis WHERE NOT EXISTS(SELECT 1 FROM photos WHERE photos.token=analysis.token) "+
+        "AND NOT (EXISTS(SELECT 1 FROM assessments WHERE assessments.token=analysis.token) "+
+        "AND EXISTS(SELECT 1 FROM photos WHERE photos.token='pending:'||analysis.token))");
       Exec("DELETE FROM sources WHERE NOT EXISTS(SELECT 1 FROM photos WHERE photos.id=sources.id) AND NOT EXISTS(SELECT 1 FROM queue WHERE queue.id=sources.id)");
     }
     #pragma warning disable 0649 // populated by JavaScriptSerializer
@@ -165,6 +169,41 @@ namespace Shizhen {
       Exec("INSERT OR IGNORE INTO thumbs SELECT ?,image FROM thumbs WHERE token=?",pending,token);
       if(id==null)Exec("UPDATE photos SET token=? WHERE token=?",pending,token);
       else Exec("UPDATE photos SET token=? WHERE id=? AND token=?",pending,id,token);
+    }
+    internal string VerifiedDigest(string id){
+      lock(this)return One("SELECT token FROM photos JOIN analysis USING(token) WHERE id=? AND quality=2",id);
+    }
+    internal bool SuspendVerified(string id,string expected){
+      if(!RestoreEntry.Valid(expected))return false;
+      lock(this){
+        bool changed=false;
+        Transaction(()=>{
+          // A reanalysis may already have replaced this record while the
+          // viewer was reading it. Only suspend the exact version it opened.
+          if(VerifiedDigest(id)!=expected)return;
+          Suspend(expected,id);
+          changed=true;
+        });
+        return changed;
+      }
+    }
+    // RecoveryList runs asynchronously and the web album may hold a previous
+    // snapshot. Reject the whole grant if any position is no longer eligible.
+    internal bool CanShare(string[] ids,RestoreEntry[] restore){
+      var selected=restore==null?ids:restore.Where(r=>!r.backup).Select(r=>r.id).ToArray();
+      var digests=restore==null?null:restore.Where(r=>!r.backup).ToDictionary(r=>r.id,r=>r.digest);
+      lock(this){
+        for(int offset=0;offset<selected.Length;offset+=512){
+          int n=Math.Min(512,selected.Length-offset);
+          var args=new string[n];
+          Array.Copy(selected,offset,args,0,n);
+          var eligible=Query("SELECT id,token FROM photos JOIN analysis USING(token) WHERE quality"+
+            (restore==null?">0":"=2")+" AND id IN ("+String.Join(",",Enumerable.Repeat("?",n))+")",args);
+          if(eligible.Count!=n)return false;
+          if(digests!=null&&eligible.Any(r=>!String.Equals(r[1],digests[r[0]],StringComparison.OrdinalIgnoreCase)))return false;
+        }
+        return true;
+      }
     }
     static string PreviousDigest(string token){
       if(token==null||token.StartsWith("local:",StringComparison.Ordinal))return null;

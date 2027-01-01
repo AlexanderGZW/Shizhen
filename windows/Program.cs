@@ -108,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.6-r6  ·  本地智能选片";
+      Text="拾帧 0.9.6-r8  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -212,12 +212,22 @@ namespace Shizhen {
       var task=ev.GetDeferral();
       try{
         bool inspect=url.Query=="?inspect=1";
+        var expected=inspect||lane!=null?catalog.VerifiedDigest(item.id):null;
         var cancel=request==null?System.Threading.CancellationToken.None:request.Token;
         Frame result=await Task.Run(()=>Originals.Read(item,head,Mime(item.path),small,
-          scan?new Func<string,bool>(catalog.Cached):null,inspect,cancel),cancel);
+          scan?new Func<string,bool>(catalog.Cached):null,inspect,cancel,expected),cancel);
         cancel.ThrowIfCancellationRequested();
         if(!IsDisposed){
-          if(result==null){ev.Response=Response(null,409,"text/plain");return;}
+          if(result==null||result.mismatch){
+            if(expected!=null&&catalog.SuspendVerified(item.id,expected)){
+              // Dispose outside the catalog lock. The session's position
+              // numbers are immutable; removing just one entry is unsafe.
+              bool ended=sharing!=null&&sharing.IncludesSource(item.id);
+              if(ended)EndSharing();
+              Send(new{type="sourceChanged",id=item.id,digest=expected,reimport=result==null,ended=ended});
+            }
+            ev.Response=Response(null,result==null?409:412,"text/plain");return;
+          }
           var resp=Response(new MemoryStream(result.bytes,false),200,result.type);
           if(result.meta!=null)resp.Headers.AppendHeader("X-Frame-Info",result.meta);
           if(result.hash!=null)resp.Headers.AppendHeader("X-Source-Hash",result.hash);

@@ -64,6 +64,10 @@ try {
   await assert.rejects(viewOriginal(make(0), 'right', 13), { recheck: true });
   mock(p.hash, null, 409, 'right=13');
   await assert.rejects(viewOriginal(p, 'right', 13), { recheck: false });
+  mock(p.hash, null, 412, 'right=13');
+  await assert.rejects(viewOriginal(p, 'right', 13), { recheck: true });
+  mock(p.hash, null, 503, 'right=13');
+  await assert.rejects(viewOriginal(p, 'right', 13), { recheck: false });
   mock(p.hash, null, 422, 'right=13');
   await assert.rejects(viewOriginal(p, 'right', 13), { recheck: true });
   mock(p.hash, null, 200, 'right=14');

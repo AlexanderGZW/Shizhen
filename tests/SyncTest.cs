@@ -39,7 +39,13 @@ namespace Shizhen {
         var old=f.LastWriteTimeUtc;
         File.WriteAllText(file,"xyz");File.SetLastWriteTimeUtc(file,old);
         Check(db.CopySelected(root,new[]{"abc123"},()=>false,(n,t)=>{}).failed==1,"changed photo");
+        var albumGrant=db.RecoveryList(new[]{"abc123"},null);
+        using(var albumRestore=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},
+          new string[0],new string[0],(a,b,c)=>{},restore:albumGrant)){
+          Check(albumRestore.IncludesSource("abc123")&&!albumRestore.IncludesSource("other"),"album recovery session scope");
+        }
         using(var session=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},new[]{"abc123"},new[]{"keep"},(a,b,c)=>{})){
+          Check(session.IncludesSource("abc123")&&!session.IncludesSource("other"),"only affected album session");
           var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
           using(var test=Process.Start(pi)){
@@ -91,6 +97,7 @@ namespace Shizhen {
         Check(grant.Length==1&&grant[0].backup&&grant[0].size==data.Length,"only completed receipts");
         using(var restore=new SyncSession(db,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},
           new string[0],new string[0],(a,b,c)=>{},restore:grant)){
+          Check(!restore.IncludesSource("abc123")&&!restore.IncludesSource(grant[0].id),"independent receipt grant");
           var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
           using(var test=Process.Start(pi)){

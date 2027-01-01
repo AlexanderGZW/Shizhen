@@ -5,7 +5,7 @@ let virtualGrid;
 import qrcode from './lib/qrcode.js';
 import glyphs from './icons.js';
 import { exactCopies, photoFilter, analyse, source, organize, status, feature, ready, models } from './engine.js';
-import { db, loadAlbum, encode, migrate } from './library.js';
+import { db, loadAlbum, encode, migrate, canSharePhoto, requireVerification } from './library.js';
 
 const $ = (id) => document.getElementById(id),
   icon = (name, size = 18) =>
@@ -124,6 +124,7 @@ function refresh() {
   copies = exactCopies(rows);
   render();
 }
+const changesWhileLoading = new Map();
 async function switchAlbum(key) {
   if (session) await db('stopSharing');
   if (loading) return;
@@ -133,7 +134,9 @@ async function switchAlbum(key) {
     rows = key === 'demo' ? examples.slice() : await loadAlbum(key);
     byId.clear();
     for (const p of rows) byId.set(p.id, p);
+    for (const change of changesWhileLoading.values()) requireVerification(lookup(change.id), change);
   } finally {
+    changesWhileLoading.clear();
     loading = false;
   }
   resetFind();
@@ -225,7 +228,7 @@ function header() {
   const info = page === 'copies'
     ? `${copies.count} 组 · 跨相册 ${copies.cross} 组 · 多余副本约 ${(copies.bytes / 1048576).toFixed(1)} MB · 仅作对比`
     : page === 'verify' || outdated
-      ? `${outdated ? outdated + ' 张旧缓存待核验' : '仅预览或未读取'} · 原片核验后可导出和恢复`
+      ? `${outdated ? outdated + ' 张原片待核验' : '仅预览或未读取'} · 原片核验后可导出和恢复`
       : '';
   let title = page === 'all' ? titleOf(album) : navs[page][1];
   if (group) title = '场景 ' + pad(group);
@@ -389,8 +392,8 @@ function applyStory(change) {
   refreshMarks();
 }
 async function storyEdit(p, pin) {
-  if (!p || p.fail || album === 'demo') return;
-  const members = pin ? scenes[p.scene - 1].filter((q) => !q.fail) : [p];
+  if (!p || !canSharePhoto(p) || album === 'demo') return;
+  const members = pin ? scenes[p.scene - 1].filter(canSharePhoto) : [p];
   try {
     const result = await db('storyEdit', {
       id: p.id, field: pin ? 'P' : 'F',
@@ -441,6 +444,7 @@ function undo() {
 
 function show(p, compare = false, preserve = false) {
   if (!p) return;
+  if (compare && !bursts[p.burst - 1]) compare = false;
   if (!preserve) queue = compare ? bursts[p.burst - 1].slice() : subset.slice();
   focus = p;
   mode = compare ? 'pair' : 'one';
@@ -510,14 +514,16 @@ function details(p) {
     </div>
     ${p.path ? `<div class="filepath" title="${esc(p.path)}">${esc(p.path)}</div>` : ''}
     ${p.burst ? btn('compare', '连拍对比 · ' + bursts[p.burst - 1].length + ' 张', 'Columns2', 'btn wide', `data-id="${p.id}"`) : ''}
-    ${(p.preview && !p.embedded) || p.fail ? btn('full', '读取原图并分析', 'Scan', 'btn prime wide') : ''}
+    ${p.needsCheck && !p.reimport ? '<p>内容相同时保留标记和收藏。若文件大小或修改时间有变，请重新导入。</p>' : ''}
+    ${p.reimport ? '<p>文件大小或修改时间已变化。请返回相册，重新导入原文件。</p>' :
+      (p.preview && !p.embedded) || p.fail ? btn('full', p.needsCheck ? '重新核验这张' : '读取原图并分析', 'Scan', 'btn prime wide') : ''}
     <div class="hint">${icon('ShieldCheck', 15)} 剔除只做标记，原片始终保留</div>`;
 }
 function pane(p) {
   return `<div class="pane ${focus === p ? 'focus' : ''}" data-pane="${p.id}">
     <div class="canvas">${p.fail ? pic(p) : '<img class="full" draggable="false">'}</div>
     ${mode === 'pair' ? `<div class="paneinfo">${badge(p)}${esc(p.name)} ${p.best ? '<em>建议保留</em>' : ''}</div>` : ''}
-    ${p.preview ? '<span class="preview">预览图</span>' : ''}
+    ${p.preview ? '<span class="preview">' + (p.needsCheck ? '原片待核验 · 缓存缩略图' : '预览图') + '</span>' : ''}
   </div>`;
 }
 function drawViewer() {
@@ -562,7 +568,7 @@ async function bindOriginal(el, slot) {
     if (!el.querySelector('.preview')) el.insertAdjacentHTML('beforeend', '<span class="preview"></span>');
     const badge = el.querySelector('.preview');
     badge.textContent = message;
-    if (recheck) badge.insertAdjacentHTML('beforeend', btn('full', '重新核验这张', '', 'link',
+    if (recheck && !(q.needsCheck && mode === 'one')) badge.insertAdjacentHTML('beforeend', btn('full', '重新核验这张', '', 'link',
       `data-id="${q.id}" title="重新读取并分析这张原片，内容变更时会重置原来的选片标记"`));
   };
   const fallback = (message, recheck) => {
@@ -609,7 +615,7 @@ async function bindOriginal(el, slot) {
 function refreshMarks() {
   const p = focus;
   if (!p) return;
-  if ($('storyButtons')) $('storyButtons').innerHTML = album === 'demo' || p.fail ? '' :
+  if ($('storyButtons')) $('storyButtons').innerHTML = album === 'demo' || !canSharePhoto(p) ? '' :
     btn('favorite', p.favorite ? '取消收藏' : '收藏', 'Heart', p.favorite ? 'btn prime' : 'btn') +
     (album === '*' ? '' : btn('pin', p.pinned ? '解除固定' : '设为代表', 'Star', p.pinned ? 'btn prime' : 'btn'));
   if ($('pickWhy')) $('pickWhy').textContent = p.pickReason || '未选为代表照';
@@ -951,7 +957,7 @@ function more() {
     ${album !== 'demo' ? btn('assess', '初筛抽检', 'ScanEye', 'btn wide') +
       '<p>独立标注闭眼与失焦，查看本相册的精确率和召回率。</p>' : ''}
     ${btn('reanalyze', '逐张读取原图，重新分析', 'Scan', 'btn wide')}
-    <p>这会读取当前相册的全部原图，包括网盘文件。已手动设置的标记会保留。</p>
+    <p>这会读取当前相册的全部原图，包括网盘文件。内容相同时保留手动标记。</p>
     ${album === 'demo' ? btn('resetDemo', '重置示例标记', 'RotateCcw', 'btn wide') : btn('forget', '移除本机相册记录', 'Trash2', 'btn danger wide')}
     <p>只清除拾帧在本机保存的缩略图和标记，不影响原片。</p>`,
   );
@@ -983,7 +989,7 @@ function scopeSelect(forPhone) {
     '<label class="inputlabel">照片范围<select id="batchScope">' +
     Object.entries(names)
       .map(([k, name]) => {
-        const n = chosen(k).filter((p) => forPhone ? !p.fail : p.verified).length;
+        const n = chosen(k).filter((p) => forPhone ? canSharePhoto(p) : p.verified).length;
         const selected = forPhone
           ? page === 'all' && tab === 'all' && chosen('review').length
             ? 'review'
@@ -1126,7 +1132,7 @@ async function mobilePanel() {
       '</select></label>' +
       homeButton() +
       (home.paired || album !== 'demo' ? btn('restorePanel', '恢复原片到手机', 'Download', 'btn wide') : '') +
-      (album !== '*' && album !== 'demo' ? '<h3>旅行同步</h3><p>授权整本「' + esc(titleOf(album)) + '」共 ' + rows.filter((p) => !p.fail).length +
+      (album !== '*' && album !== 'demo' ? '<h3>旅行同步</h3><p>「' + esc(titleOf(album)) + '」可共享 ' + rows.filter(canSharePhoto).length +
         ' 张。手机可保存离线缩略图、日期、格式、RAW 摘要和场景精选，双方可改收藏和代表照。不会传输电脑原片。</p>' +
         btn('trip', '同步整本旅行相册', 'Sparkles', 'btn prime wide') : '<p>请打开具体相册，再使用旅行同步。</p>') +
       '<h3>单次导入</h3><p>选择本地保存位置，自动创建「拾帧手机原片」目录。按内容去重，支持续传，同名不同内容自动编号。单张上限 200 MiB。</p>' +
@@ -1285,7 +1291,7 @@ function galleryDate(p) {
 const reasons = ['', '手动入选优先', '补充不同构图', '优先覆盖不同日期', '连拍优选', '场景代表照'];
 async function startPairing(gallery = false, trip = false) {
   if (connecting) return;
-  const photos = (trip ? rows : chosen($('batchScope').value)).filter((p) => !p.fail);
+  const photos = (trip ? rows : chosen($('batchScope').value)).filter(canSharePhoto);
   if (!photos.length) return notify('所选范围没有可共享的照片');
   const ip = $('lanIp').value;
   connecting = true;
@@ -1495,7 +1501,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r6</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r8</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1667,7 +1673,7 @@ document.addEventListener('click', async (e) => {
     case 'checkFiles':
       if (!subset.length) return notify('当前筛选没有待核验的照片');
       modal('重新核验 ' + subset.length + ' 张原片？',
-        '<p>读取当前筛选内的原文件，包括已挂载的网盘。保留手动标记和收藏。核验失败的文件仅供复核。</p>',
+        '<p>读取当前筛选内的原文件，包括已挂载的网盘。内容相同时保留手动标记和收藏。核验失败的文件仅供复核。</p>',
         btn('close', '取消') + btn('startChecks', '开始核验', 'Scan', 'btn prime'));
       break;
     case 'startChecks':
@@ -1904,7 +1910,22 @@ window.addEventListener('drop', (e) => {
     notify('请使用「导入照片」选择文件或文件夹');
   }
 });
+function sourceChanged(change) {
+  if (loading) changesWhileLoading.set(change.id, change);
+  if (change.ended) notify('共享范围内的原片发生变化，已停止本次共享');
+  if (!requireVerification(lookup(change.id), change)) return;
+  refresh();
+  if (!focus) return;
+  // Keep both zoom panes and their current requests mounted. Only refresh
+  // controls that depend on the now outdated grouping and inspection data.
+  if (mode === 'one' && focus.id === change.id) {
+    viewer.querySelector('.inspect').innerHTML = details(focus);
+    viewer.querySelector('.preview [data-a=full]')?.remove();
+  }
+  refreshMarks();
+}
 bridge?.addEventListener('message', ({ data }) => {
+  if (data.type === 'sourceChanged') sourceChanged(data);
   if (data.type === 'homeUpdate') refreshHome();
   if (data.type === 'sync') syncEvent(data);
   if (data.type === 'copying' && $('delivery'))

@@ -17,7 +17,8 @@ function choices(field, title) {
 }
 
 export function checkPanel(dialog, rows, album, exportSummary) {
-  const set = assessmentSet(rows), labels = new Map();
+  const labels = new Map();
+  let set;
   const root = document.createElement('div');
   root.className = 'assessment';
   dialog.replaceChildren(root);
@@ -47,6 +48,8 @@ export function checkPanel(dialog, rows, album, exportSummary) {
   }
   function summary() {
     release();
+    // Opening an original can invalidate a single copy during this session.
+    set = assessmentSet(rows);
     report = assessmentReport(set, labels);
     const { originals, labeled, duplicateFiles, excludedFiles } = report;
     render(`<div class="dlghead"><h2>初筛抽检</h2>${button('close','关闭')}</div>

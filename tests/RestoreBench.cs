@@ -35,6 +35,21 @@ namespace Shizhen {
           db.Recheck(new Record{id="b",hash=token,reuse=true});
           db.MarkIf("a","","keep");
           db.Exec("INSERT INTO story(id,f,p) VALUES('a',1,1)");
+          var pair=new[]{"a","b"};
+          var oldGrant=db.RecoveryList(pair,null);
+          if(!db.CanShare(pair,null)||!db.CanShare(null,oldGrant)||db.SuspendVerified("a",other)||
+             !db.SuspendVerified("a",token)||db.SuspendVerified("a",token))
+            throw new Exception("digest guard or repeated suspension");
+          if(db.CanShare(pair,null)||db.CanShare(null,oldGrant)||!db.CanShare(new[]{"b"},null)||
+             db.VerifiedDigest("a")!=null||db.VerifiedDigest("b")!=token||db.Thumb("a").Length!=3)
+            throw new Exception("stale sharing scope or damaged copy");
+          db.OnlyAllowed(ids,"b");
+          var skip=db.CopySelected(root,new[]{"a"},()=>false,(i,n)=>{});
+          if(skip.skipped!=1||skip.copied!=0)throw new Exception("suspended export");
+          db.Recheck(new Record{id="a",hash=token,reuse=true});
+          if(!db.CanShare(null,oldGrant)||db.MarkOf("a")!="keep"||db.One("SELECT f FROM story WHERE id='a'")!="1")
+            throw new Exception("same original recheck lost decisions");
+          Console.WriteLine("PASS | viewer digest guard, isolated suspension, stale grants, export and same-content recheck");
           db.Recheck(new Record{id="a",failed=true,meta="{}"});
           db.OnlyAllowed(ids,"a","b");  // Missing drive, no evidence of corruption.
           db.Recheck(new Record{id="a",failed=true,invalid=true,changed=true,meta="{}"});
@@ -64,6 +79,8 @@ namespace Shizhen {
           if(db.MarkOf("a")!=null)throw new Exception("stale id resurrected");
           db.Recheck(new Record{id="new",failed=true,invalid=true,meta="{}"});
           db.Recheck(new Record{id="new",hash=other,meta="{}"});
+          if(db.SuspendVerified("new",token)||db.VerifiedDigest("new")!=other)
+            throw new Exception("late viewer invalidated a newer analysis");
           if(db.MarkOf("new")!=""||db.One("SELECT 1 FROM story WHERE id='new'")!=null||
              db.One("SELECT 1 FROM decisions WHERE id='new'")!=null)
             throw new Exception("manual decisions transferred to unrelated bytes");
@@ -161,7 +178,12 @@ namespace Shizhen {
             }
           });
           var input=ids.Take(511).Concat(new[]{"missing","unverified","invalid",ids[0]}).Concat(ids.Skip(511)).ToArray();
-          db.RecoveryList(ids.Take(50).ToArray(),null);
+          var oldGrant=db.RecoveryList(ids,null);
+          if(!db.CanShare(ids,null)||!db.CanShare(null,oldGrant)||!db.CanShare(new[]{"unverified"},null))
+            throw new Exception("valid multi-page grant or ordinary preview refused");
+          db.Exec("UPDATE photos SET token=? WHERE id=?",oldGrant[0].digest,ids[512]);
+          if(db.CanShare(null,oldGrant))throw new Exception("stale digest on a later page");
+          db.Exec("UPDATE photos SET token=? WHERE id=?",oldGrant[512].digest,ids[512]);
           var days=input.Select((id,n)=>(20250401+n%28).ToString()).ToArray();
           var times=new long[3];
           for(int i=0;i<times.Length;i++){

@@ -30,6 +30,12 @@ namespace Shizhen {
              new Catalog.Record{id="h",hash=digest,meta="{}",preview=true});
       Op("finish");
       Op("assess","id","f","hash",digest,"blink","yes","blur","unknown");
+      Assert(db.SuspendVerified("f",digest)&&db.SuspendVerified("g",digest),"suspend both originals");
+      Assert(((List<string[]>)Op("assessments","key","*")).Count==0,"pending copies in assessment");
+      Start("h");Commit(new Catalog.Record{id="h",hash=digest,meta="{}",preview=true});Op("finish");
+      Start("f,g");
+      Commit(new Catalog.Record{id="f",hash=digest,reuse=true},new Catalog.Record{id="g",hash=digest,reuse=true});
+      Op("finish");
       var entries=(List<string[]>)Op("assessments","key","42");
       Assert(entries.Count==1&&entries[0].SequenceEqual(new[]{digest,"yes","unknown"}),"distinct labels");
       Assert(((List<string[]>)Op("assessments","key","other")).Count==0,"assessment scope");

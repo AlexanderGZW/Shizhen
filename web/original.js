@@ -11,6 +11,7 @@ export class OriginalError extends Error {
 async function read(photo, query, signal, allowPreview) {
   const response = await fetch('./media/' + encodeURIComponent(photo.id) + '?' + query, { cache: 'no-store', signal });
   if (response.status === 409) throw new OriginalError('原片已变化，请重新导入');
+  if (response.status === 412) throw new OriginalError('原片内容已变化，已列入待核验', true);
   if (response.status === 422) throw new OriginalError('原片可能不完整或无法解码', true);
   if (!response.ok) throw new OriginalError('无法读取原片，请检查文件和连接');
   if (!/^[0-9a-f]{64}$/.test(photo.hash) || response.headers.get('X-Source-Hash') !== photo.hash)

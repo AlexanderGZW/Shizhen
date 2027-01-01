@@ -35,7 +35,7 @@ export function assessmentReport(set, labels) {
   }
   // Explicit allowlist. No per-photo data, timestamps or identifiers.
   return {
-    schema: 'shizhen-assessment-1', version: '0.9.6-r6',
+    schema: 'shizhen-assessment-1', version: '0.9.6-r8',
     originals: set.hashes.length, duplicateFiles: set.duplicates, excludedFiles: set.excluded,
     labeled: set.hashes.reduce((n, hash) => n + Number(labels.has(hash)), 0),
     blink: measure('blink'), blur: measure('blur'),

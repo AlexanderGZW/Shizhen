@@ -444,7 +444,7 @@ function quality(p) {
   if (p.fail || p.needsCheck) {
     p.auto = 'review';
     p.score = 0;
-    p.reasons.push(p.fail || '旧版缓存 · 需重新核验原片');
+    p.reasons.push(p.fail || (p.reimport ? '原片信息已变化，请重新导入' : '原片待核验 · 暂停精选和共享'));
     return;
   }
   const faces = p.faces || [];

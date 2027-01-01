@@ -42,10 +42,14 @@ namespace Shizhen {
       var broken=(byte[])bytes.Clone();
       Array.Clear(broken,0x1f6a,4);
       Replace(file,broken);
+      Frame changed=Originals.Read(file,false,"",false,null,expected:first.hash);
+      Require(changed.mismatch&&changed.bytes==null,"damaged replacement escaped digest check");
       bool rejected=false;
       try{Full(file);}catch(InvalidDataException){rejected=true;}
       Require(rejected,"stale full frame after same-size same-timestamp HEIC damage");
       Replace(file,bytes);
+      Require(Originals.Read(file,false,"",false,null,expected:first.hash.ToUpperInvariant()).hash==first.hash,
+              "digest comparison is case sensitive");
       Require(Full(file).hash==first.hash,"restored content");
       var alias=Copy("other.heic",bytes);
       Require(Object.ReferenceEquals(first,Full(alias)),"identical HEIC cache miss");
@@ -107,6 +111,8 @@ namespace Shizhen {
       }finally{slots.Release(2);}
       var frame=Originals.Read(file,false,"image/jpeg",false,null,false,neighbor.Token);
       Require(frame.hash==Digest(bytes),"sibling lost or JPEG not hashed");
+      var inspected=Originals.Read(file,false,"image/jpeg",false,null,true,expected:new string('a',64));
+      Require(inspected.mismatch&&inspected.bytes==null,"mismatched inspection returned pixels");
       right.Finish(neighbor);
       Require(Originals.Read(file,false,"image/jpeg",true,h=>h==frame.hash).reuse,"scan interrupted");
       Require(slots.CurrentCount==2,"lost semaphore permit");

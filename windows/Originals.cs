@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 namespace Shizhen {
   sealed class Frame {
     internal byte[] bytes;
-    internal bool reuse,complete;
+    internal bool reuse,complete,mismatch;
     internal string meta,hash,type;
   }
   // All requests for a pane start and finish on the WebView UI thread.
@@ -146,7 +146,7 @@ namespace Shizhen {
       return false;
     }
     internal static Frame Read(Entry item,bool head,string mime,bool small,Func<string,bool> cached,bool inspect=false,
-                               CancellationToken cancel=default(CancellationToken)){
+                               CancellationToken cancel=default(CancellationToken),string expected=null){
       cancel.ThrowIfCancellationRequested();
       if(!head&&item.size>200*1024*1024)throw new InvalidDataException();
       string ext=Path.GetExtension(item.path).ToLowerInvariant();
@@ -163,15 +163,19 @@ namespace Shizhen {
         var bytes=ReadBytes(item,false,cancel);
         if(bytes==null)return null;
         cancel.ThrowIfCancellationRequested();
+        string hash;
+        using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
+        cancel.ThrowIfCancellationRequested();
+        // Detect replacement even if the new file cannot be decoded. Never
+        // send mismatched pixels or treat a decoder timeout as a source edit.
+        if(expected!=null&&!String.Equals(expected,hash,StringComparison.OrdinalIgnoreCase))
+          return new Frame{mismatch=true};
         native=native||IsHeic(bytes);
         // Browsers can display a partially received JPEG. Check scan boundaries
         // before hash reuse, including a complete file read in preview mode.
         bool jpeg=bytes.Length>=2&&bytes[0]==0xff&&bytes[1]==0xd8;
         if(!native&&(jpeg||ext==".jpg"||ext==".jpeg"||ext==".jfif")&&!ContainerIntegrity.Jpeg(bytes))
           throw new InvalidDataException("Incomplete JPEG");
-        string hash;
-        using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
-        cancel.ThrowIfCancellationRequested();
         if(cached!=null&&cached(hash))
           return new Frame{bytes=new byte[]{0},type="application/octet-stream",hash=hash,reuse=true};
         if(!native)return new Frame{bytes=bytes,type=mime,hash=hash};

@@ -39,6 +39,7 @@ public final class GestureTest extends Instrumentation {
                 return;
             }
             DirectoryCheck.verify(getTargetContext());
+            DirectoryCheck.gallery(getTargetContext());
             ui=(Review)startActivitySync(new Intent().setClassName(getTargetContext(),Review.class.getName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main(()->{
@@ -55,14 +56,45 @@ public final class GestureTest extends Instrumentation {
             gridCheck();
             detailCheck();
             editCheck();
+            refreshCheck();
             if(failures.length()>0)throw new AssertionError(failures.toString());
             BackupQueueCheck.run(getTargetContext());
-            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart and incomplete listings");
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));
             finish(Activity.RESULT_CANCELED,result);
         }
+    }
+    void chooseRefresh(String source,int button)throws Exception{
+        GalleryStore.Refresh plan=gallery.worker.submit(()->DirectoryCheck.scan(gallery.db,ui,source)).get();
+        AlertDialog prompt=main(()->gallery.confirmRefresh(gallery.epoch,plan));
+        waitForIdleSync();
+        main(()->{
+            TextView msg=prompt.findViewById(android.R.id.message);
+            expect(msg!=null&&msg.getText().toString().contains("1 个收藏")&&
+                msg.getText().toString().contains(plan.missing+" 张未找到"),"missing impact in dialog");
+            prompt.getButton(button).performClick();
+            return null;
+        });
+        // Button callbacks post database work, then the album is opened asynchronously.
+        for(int i=0;i<3;i++){
+            waitForIdleSync();
+            gallery.worker.submit(()->{}).get();
+        }
+        waitForIdleSync();
+    }
+    void refreshCheck()throws Exception{
+        String key=DirectoryCheck.KEY;
+        long last=gallery.worker.submit(()->gallery.db.page(key,0,3,false).get(0).id).get();
+        chooseRefresh("empty",AlertDialog.BUTTON_NEGATIVE);
+        gallery.worker.submit(()->DirectoryCheck.retained(gallery.db,last,"keep button")).get();
+        expect(main(()->gallery.library),"keep button failed to return to library");
+        chooseRefresh("shrunk",AlertDialog.BUTTON_POSITIVE);
+        expect(gallery.worker.submit(()->DirectoryCheck.count(gallery.db,key)==300&&
+            !gallery.db.cached(last)&&gallery.db.page(key,0,3,false).isEmpty()&&
+            DirectoryCheck.count(gallery.db,"test")==480).get(),"apply button changed wrong records");
+        expect(main(()->gallery.visible==300&&key.equals(gallery.album.key)),"updated timeline not shown");
     }
     // Dispatch genuine multi-pointer MotionEvents to the app's view tree.
     void touch(View v,int action,int count,float x,float y,float half)throws Exception{

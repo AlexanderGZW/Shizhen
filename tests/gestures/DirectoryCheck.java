@@ -7,6 +7,8 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import java.util.concurrent.CancellationException;
 
 // Only installed by the isolated instrumentation APK. These rows and
 // failures travel through Android's real ContentResolver and SQLite.
@@ -30,19 +32,96 @@ public final class DirectoryCheck extends ContentProvider {
         MatrixCursor c=new MatrixCursor(columns){
             @Override public boolean onMove(int from,int to){
                 if(to==300&&source.equals("late"))flags.putBoolean(DocumentsContract.EXTRA_LOADING,true);
-                return to!=300||!source.equals("short");
+                return to!=300||!(source.equals("short")||source.equals("childShort"));
             }
             @Override public Bundle getExtras(){return flags;}
         };
-        int count=source.equals("error")||source.equals("empty")?0:source.equals("loading")?1:ROWS;
+        if(source.equals("childShort")&&DocumentsContract.getDocumentId(uri).equals("album")){
+            c.newRow().add(Document.COLUMN_DISPLAY_NAME,"nested")
+                .add(Document.COLUMN_DOCUMENT_ID,"nested").add(Document.COLUMN_MIME_TYPE,Document.MIME_TYPE_DIR);
+            return c;
+        }
+        int count=source.equals("error")||source.equals("empty")?0:source.equals("loading")?1:
+            source.equals("shrunk")?300:ROWS;
         for(int i=0;i<count;i++){
             long stamp=i==0&&source.startsWith("recent")?System.currentTimeMillis():1;
+            if(i==ROWS-1&&source.equals("changed"))stamp=2;
+            if(i==ROWS-1&&source.equals("unknown"))stamp=0;
             long size=i==0&&source.equals("recentEmpty")?0:32;
-            c.addRow(new Object[]{"item"+i+".jpg",size,stamp,"item"+i,"image/jpeg"});
+            add(c,"item"+i,size,stamp);
         }
+        if(source.equals("missingName"))c.newRow().add(Document.COLUMN_DOCUMENT_ID,"missing");
         if(source.equals("capturing"))
-            c.addRow(new Object[]{"new.jpg",32,System.currentTimeMillis(),"new","image/jpeg"});
+            add(c,"new",32,System.currentTimeMillis());
         return c;
+    }
+    static void add(MatrixCursor c,String id,long size,long stamp){
+        c.newRow().add(Document.COLUMN_DISPLAY_NAME,id+".jpg")
+            .add(Document.COLUMN_SIZE,size).add(Document.COLUMN_LAST_MODIFIED,stamp)
+            .add(Document.COLUMN_DOCUMENT_ID,id).add(Document.COLUMN_MIME_TYPE,"image/jpeg");
+    }
+    static final String KEY=TREE.toString();
+    static String ref(int i){return DocumentsContract.buildDocumentUriUsingTree(TREE,"item"+i).toString();}
+    static long seed(GalleryStore store){
+        store.begin();
+        for(int i=0;i<ROWS;i++)store.stage(ref(i),"1:32:item"+i+".jpg","20260224120000",1,"JPG");
+        store.publish(KEY,"Offline");
+        long last=store.page(KEY,0,0,false).get(0).id;
+        store.db().execSQL("UPDATE photos SET f=1,p=1 WHERE id=?",new Object[]{last});
+        Journey.layout(store.db(),KEY,0);
+        store.write(last,new byte[]{1,2,3});
+        return last;
+    }
+    static GalleryStore.Refresh scan(GalleryStore store,Context c,String source)throws Exception{
+        mode=source;
+        try{return GalleryImages.scan(store,c.getContentResolver(),TREE,()->{},i->{});}
+        finally{mode="ready";}
+    }
+    static long count(GalleryStore store,String key){
+        return android.database.DatabaseUtils.longForQuery(store.db(),
+            "SELECT count(*) FROM photos WHERE album=?",new String[]{key});
+    }
+    static void retained(GalleryStore store,long last,String label){
+        java.util.List<GalleryStore.Photo> favorites=store.page(KEY,0,3,false);
+        require(count(store,KEY)==ROWS&&store.cached(last)&&favorites.size()==1&&
+            favorites.get(0).id==last&&favorites.get(0).pinned&&favorites.get(0).pick,
+            label+" lost original album, thumbnail or choices");
+    }
+    static void gallery(Context c)throws Exception{
+        try(GalleryStore store=new GalleryStore(c)){
+            long last=seed(store);
+            for(String source:new String[]{"short","late","loading","error","null","revoked","missingName","childShort"}){
+                try{
+                    scan(store,c,source);
+                    throw new AssertionError("accepted incomplete directory "+source);
+                }catch(java.io.IOException|SecurityException expected){}
+                retained(store,last,source);
+            }
+            for(String source:new String[]{"unknown","changed","empty","shrunk"}){
+                GalleryStore.Refresh r=scan(store,c,source);
+                int missing=source.equals("empty")?ROWS:source.equals("shrunk")?110:0;
+                require(r.needsConfirmation()&&r.missing==missing&&r.found==ROWS-missing&&
+                    r.changed==(missing==0?1:0)&&r.favorites==1&&r.pins==1&&r.tiles==1,"impact: "+source);
+                store.discardIncoming();
+                retained(store,last,source);
+            }
+            GalleryStore.Refresh old=scan(store,c,"empty"),current=scan(store,c,"ready");
+            try{store.apply(old,()->{});throw new AssertionError("stale refresh applied");}
+            catch(CancellationException expected){}
+            require(!current.needsConfirmation(),"unchanged folder requires confirmation");
+            store.apply(current,()->{});
+            retained(store,last,"unchanged");
+            GalleryStore.Refresh larger=scan(store,c,"capturing");
+            require(!larger.needsConfirmation()&&larger.found==ROWS+1,"new photos blocked");
+            GalleryStore.Refresh smaller=scan(store,c,"shrunk");
+            int[] calls={0};
+            try{
+                store.apply(smaller,()->{if(++calls[0]==2)throw new CancellationException();});
+                throw new AssertionError("cancelled refresh committed");
+            }catch(CancellationException expected){}
+            require(calls[0]==2&&store.bytes()==3,"transaction rollback");
+            retained(store,last,"rollback");
+        }
     }
 
     static void require(boolean passed,String reason){

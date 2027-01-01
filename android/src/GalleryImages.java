@@ -6,6 +6,7 @@ import android.graphics.*;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.*;
@@ -27,7 +28,12 @@ final class GalleryImages {
         }
         return null;
     }
-    static void scan(GalleryStore store,ContentResolver resolver,Uri tree,Runnable check,java.util.function.IntConsumer progress)throws Exception{
+    private static void checkDirectory(Cursor c)throws IOException{
+        Bundle flags=c.getExtras();
+        if(flags!=null&&(flags.getBoolean(DocumentsContract.EXTRA_LOADING,false)||flags.get(DocumentsContract.EXTRA_ERROR)!=null))
+            throw new IOException("目录尚未准备好，已保留原相册。请稍后重试。");
+    }
+    static GalleryStore.Refresh scan(GalleryStore store,ContentResolver resolver,Uri tree,Runnable check,java.util.function.IntConsumer progress)throws Exception{
         String key=tree.toString(),root=DocumentsContract.getTreeDocumentId(tree);
         String[] columns={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_SIZE};
         ArrayDeque<String> todo=new ArrayDeque<>();todo.add(root);
@@ -42,10 +48,15 @@ final class GalleryImages {
             Uri dir=DocumentsContract.buildChildDocumentsUriUsingTree(tree,folder);
             try(Cursor c=resolver.query(dir,columns,null,null,null)){
                 if(c==null)throw new IOException("无法读取目录，请重新授权");
+                checkDirectory(c);
+                int expected=c.getCount(),read=0;
                 while(c.moveToNext()){
                     check.run();
+                    read++;
                     String id=c.getString(0),name=c.getString(1);
-                    if(name==null||name.startsWith("."))continue;
+                    if(id==null||id.isEmpty()||name==null||name.isEmpty())
+                        throw new IOException("目录信息不完整，已保留原相册。请检查目录后重试。");
+                    if(name.startsWith("."))continue;
                     if(Document.MIME_TYPE_DIR.equals(c.getString(2))){todo.add(id);continue;}
                     String ext=name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
                     if(!SendPhotos.ext.contains(ext))continue;
@@ -68,13 +79,16 @@ final class GalleryImages {
                     }
                     store.stage(uri.toString(),version,stamp==null?"00000000000000":stamp,stamp==null?0:kind,ext.toUpperCase(Locale.ROOT));
                 }
-                if(c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)||c.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))
-                    throw new IOException("目录尚未准备好，请稍后重试");
+                // Count every cursor row, including hidden files and folders.
+                // moveToNext() can return false before the advertised end.
+                checkDirectory(c);
+                if(read!=expected||read!=c.getCount())
+                    throw new IOException("目录读取中断，已保留原相册。请检查连接后重试。");
             }
         }
         check.run();
         String title=root.substring(Math.max(root.lastIndexOf('/'),root.lastIndexOf(':'))+1);
-        store.publish(key,title.isEmpty()?"本机照片":title);
+        return store.preview(key,title.isEmpty()?"本机照片":title,count);
     }
     static Bitmap decode(byte[] b){
         if(b==null||b.length>524288)return null;

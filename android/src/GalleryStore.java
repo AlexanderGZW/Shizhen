@@ -19,6 +19,8 @@ final class GalleryStore extends SQLiteOpenHelper {
     static final String EVICT="DELETE FROM tiles WHERE id=(SELECT id FROM tiles ORDER BY used,id LIMIT 1)";
     static final String STAGE="CREATE TEMP TABLE incoming(ref TEXT PRIMARY KEY,version TEXT,stamp TEXT,kind INTEGER,ext TEXT)";
     static final String PRUNE="DELETE FROM photos WHERE album=? AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.ref=photos.ref AND i.version=photos.version AND i.version<>'')";
+    // Same set of rows as PRUNE, including photos whose version is unknown.
+    static final String IMPACT="SELECT count(*),count(i.ref),coalesce(sum(p.f),0),coalesce(sum(p.p),0),count(t.id) FROM photos p LEFT JOIN incoming i ON i.ref=p.ref LEFT JOIN tiles t ON t.id=p.id WHERE p.album=? AND (i.version IS NULL OR i.version='' OR i.version<>p.version)";
     static final String ADD="INSERT OR IGNORE INTO photos(album,ref,version,stamp,kind,ext) SELECT ?,ref,version,stamp,kind,ext FROM incoming";
     static final String PLUS="CREATE TRIGGER add_size AFTER INSERT ON tiles BEGIN UPDATE budget SET bytes=bytes+length(new.image); END";
     static final String MINUS="CREATE TRIGGER sub_size AFTER DELETE ON tiles BEGIN UPDATE budget SET bytes=bytes-length(old.image); END";
@@ -93,28 +95,63 @@ final class GalleryStore extends SQLiteOpenHelper {
         }
         return list;
     }
-    void begin(){
+    static final class Refresh {
+        final String key,title;
+        final int found,missing,changed,favorites,pins,tiles;
+        Refresh(String k,String name,int total,Cursor c){
+            key=k;title=name;found=total;
+            changed=c.getInt(1);missing=c.getInt(0)-changed;
+            favorites=c.getInt(2);pins=c.getInt(3);tiles=c.getInt(4);
+        }
+        boolean needsConfirmation(){return missing!=0||changed!=0;}
+    }
+    private Refresh pendingRefresh;
+    void discardIncoming(){
+        pendingRefresh=null;
         db().execSQL("DROP TABLE IF EXISTS temp.incoming");
+    }
+    void begin(){
+        discardIncoming();
         db().execSQL(STAGE);
     }
     void stage(String ref,String version,String stamp,int kind,String ext){
+        if(pendingRefresh!=null)throw new IllegalStateException();
         db().execSQL("INSERT INTO incoming VALUES(?,?,?,?,?)",new Object[]{ref,version,stamp,kind,ext});
     }
     boolean reuse(String key,String ref,String version){
+        if(pendingRefresh!=null)throw new IllegalStateException();
         if(version.isEmpty())return false;
         try(SQLiteStatement cmd=db().compileStatement("INSERT INTO incoming SELECT ref,version,stamp,kind,ext FROM photos WHERE album=? AND ref=? AND version=?")){
             cmd.bindString(1,key);cmd.bindString(2,ref);cmd.bindString(3,version);
             return cmd.executeInsert()!=-1;
         }
     }
+    Refresh preview(String key,String title,int found){
+        try(Cursor c=db().rawQuery(IMPACT,new String[]{key})){
+            if(!c.moveToFirst())throw new IllegalStateException();
+            return pendingRefresh=new Refresh(key,title,found,c);
+        }
+    }
+    void apply(Refresh refresh,Runnable check){
+        // A delayed dialog must never publish a newer scan under an old key.
+        if(refresh==null||refresh!=pendingRefresh)throw new java.util.concurrent.CancellationException();
+        pendingRefresh=null;
+        publish(refresh.key,refresh.title,check);
+    }
     void publish(String key,String title){
+        if(pendingRefresh!=null)throw new IllegalStateException();
+        publish(key,title,()->{});
+    }
+    private void publish(String key,String title,Runnable check){
         transaction(()->{
+            check.run();
             db().execSQL(PRUNE,new String[]{key});
             db().execSQL(ADD,new String[]{key});
             db().execSQL("INSERT OR REPLACE INTO albums VALUES(?,?,?)",new Object[]{key,title,System.currentTimeMillis()});
             if(key.startsWith("trip-"))Journey.merge(db(),key);
             else Journey.local(db(),key);
             db().execSQL("DROP TABLE incoming");
+            check.run();
         });
     }
     void remove(String key){

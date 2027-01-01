@@ -99,6 +99,7 @@ final class Gallery {
         int e=++epoch;mode=0;detach();album=null;selected=-1;list=null;library=true;
         ui.title("我的相册",this::back);ui.state("正在读取本机索引…");
         run(e,()->{
+            db.discardIncoming();
             ArrayList<Album> all=db.albums();long bytes=db.bytes();
             post(e,()->shelf(all,bytes));
         });
@@ -149,7 +150,7 @@ final class Gallery {
     }
     void manage(Album a){
         AlertDialog.Builder b=new AlertDialog.Builder(ui).setTitle(a.title)
-            .setMessage(a.local()?"刷新将重新检查已授权目录。移除相册不会中断同目录的家庭备份。":a.linked()?"扫描同一相册的旅行同步码可合并收藏与固定的代表照。退出本册后停止在线同步。":"这是独立保存的电脑快照。重新分享相同范围可补充未缓存的缩略图。")
+            .setMessage(a.local()?"刷新会重新检查目录。若有照片缺失或文件信息变化，将先请你确认。移除相册不会中断同目录的家庭备份。":a.linked()?"扫描同一相册的旅行同步码可合并收藏与固定的代表照。退出本册后停止在线同步。":"这是独立保存的电脑快照。重新分享相同范围可补充未缓存的缩略图。")
             .setNegativeButton("取消",null).setNeutralButton("移除相册",(d,w)->new AlertDialog.Builder(ui)
                 .setTitle("移除此相册与缓存？").setMessage((a.pending>0?"将丢弃 "+a.pending+" 项尚未同步的改动。":"")+"收藏、固定与缩略图将从手机移除。保留原片、备份和电脑记录。")
                 .setNegativeButton("取消",null).setPositiveButton("移除",(q,j)->{
@@ -224,13 +225,37 @@ final class Gallery {
             try{
                 ui.getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 grants(ui).edit().putBoolean(uri.toString(),true).apply();
-                GalleryImages.scan(db,ui.getContentResolver(),uri,()->check(e),n->post(e,()->ui.state("已读取 "+n+" 张")));
-                post(e,()->open(uri.toString()));
+                Refresh update=GalleryImages.scan(db,ui.getContentResolver(),uri,()->check(e),n->post(e,()->ui.state("已读取 "+n+" 张")));
+                check(e);
+                if(update.needsConfirmation())post(e,()->confirmRefresh(e,update));
+                else applyRefresh(e,update);
             }catch(Exception ex){
                 if(!wasOwned)release(uri.toString());
+                try{db.discardIncoming();}catch(RuntimeException cleanup){ex.addSuppressed(cleanup);}
                 throw ex;
             }
         });
+    }
+    void applyRefresh(int e,Refresh update){
+        db.apply(update,()->check(e));
+        if(update.needsConfirmation())memory.evictAll();
+        post(e,()->open(update.key));
+    }
+    AlertDialog confirmRefresh(int e,Refresh update){
+        ui.state("目录已读取，等待确认");
+        String message="本次找到 "+update.found+" 张照片。原相册中有 "+update.missing+" 张未找到，"+
+            update.changed+" 张文件信息有变或无法核实。\n\n"+
+            "应用后将移除这些旧记录，包括 "+update.favorites+" 个收藏、"+update.pins+" 个固定代表和 "+
+            update.tiles+" 张缓存缩略图。不会删除原片。\n\n若存储卡或目录尚未就绪，请先保留原相册。";
+        Runnable keep=()->{if(!closed&&epoch==e)library();};
+        return new AlertDialog.Builder(ui).setTitle(update.found==0?"未找到照片，仍要刷新？":"确认相册变化")
+            .setMessage(message).setOnCancelListener(d->keep.run())
+            .setNegativeButton("保留原相册",(d,w)->keep.run())
+            .setPositiveButton("应用刷新",(d,w)->{
+                if(closed||epoch!=e)return;
+                ui.state("正在更新时间轴…");
+                run(e,()->applyRefresh(e,update));
+            }).show();
     }
     void receive(Link link){
         int e=++epoch;peer=link;

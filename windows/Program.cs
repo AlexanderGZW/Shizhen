@@ -108,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.6-r8  ·  本地智能选片";
+      Text="拾帧 0.9.6-r10  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;

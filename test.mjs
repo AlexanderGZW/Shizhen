@@ -197,4 +197,5 @@ for (const first of [true, false]) {
 }
 console.log('PASS | burst thresholds and incomplete analysis safeguards');
 await import('./tests/albums.mjs');
+await import('./tests/bursts.mjs');
 await import('./tests/assessment.mjs');

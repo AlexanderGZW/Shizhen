@@ -319,16 +319,21 @@ export async function analyse(input, peek = false, fresh = false) {
 export function status(p) {
   return p.mark || p.auto;
 }
-export function similar(a, b) {
-  if (!a || !b) return 0;
-  let ab = 0,
-    aa = 0,
-    bb = 0;
+export function similar(a, b, norms) {
+  if (!a || !b || a.length !== b.length) return 0;
+  let ab = 0, aa = norms?.get(a), bb = norms?.get(b);
+  if (aa !== undefined && bb !== undefined) {
+    for (let i = 0; i < a.length; i++) ab += a[i] * b[i];
+    return ab / Math.sqrt(aa * bb || 1);
+  }
+  aa = bb = 0;
   for (let i = 0; i < a.length; i++) {
     ab += a[i] * b[i];
     aa += a[i] * a[i];
     bb += b[i] * b[i];
   }
+  norms?.set(a, aa);
+  norms?.set(b, bb);
   return ab / Math.sqrt(aa * bb || 1);
 }
 function diff(a, b) {
@@ -385,8 +390,12 @@ function clock(p, now) {
   p.day = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
   p.uncertain = p.clock === '修改时间';
 }
-function near(a, b) {
-  return diff(a.pixels, b.pixels) < 35 && similar(a.emb, b.emb) > 0.76;
+function compatibleContext(a, b) {
+  return a.uncertain === b.uncertain && (!a.uncertain || a.folder === b.folder) &&
+    (!a.loc || !b.loc || km(a.loc, b.loc) <= 0.2);
+}
+function near(a, b, cosine) {
+  return compatibleContext(a, b) && diff(a.pixels, b.pixels) < 35 && (cosine ?? similar(a.emb, b.emb)) > 0.76;
 }
 function splitScene(g, p, mode) {
   const prev = g.at(-1),
@@ -515,20 +524,25 @@ function comparable(p) {
   // even one with a known digest, must not cause automatic rejection.
   return !p.fail && !p.preview && !p.needsCheck && p.verified !== false;
 }
-function twinOf(p, q) {
-  if (!comparable(q) || p.day !== q.day || km(q.loc, p.loc) > 0.2) return false;
+function twinOf(p, q, norms) {
+  if (!comparable(q) || p.scene !== q.scene || !compatibleContext(p, q)) return false;
   const delta = diff(p.pixels, q.pixels);
-  // All match rules below require a smaller difference. Avoid computing
-  // a 1024-component similarity for clearly different pictures.
+  // Test inexpensive pixel thresholds before comparing 1024-component vectors.
+  if (p.uncertain) return delta < 6 && similar(p.emb, q.emb, norms) > 0.955;
+  if (p.clock === '文件名推测' || q.clock === '文件名推测') return delta < 18 && similar(p.emb, q.emb, norms) > 0.87;
   if (delta >= 26) return false;
-  const sim = similar(p.emb, q.emb);
-  if (p.uncertain || q.uncertain) return sim > 0.955 && delta < 6;
-  if (p.clock === '文件名推测' || q.clock === '文件名推测') return sim > 0.87 && delta < 18;
+  const sim = similar(p.emb, q.emb, norms);
   return (sim > 0.8 && delta < 26) || (sim > 0.68 && delta < 12) || (sim > 0.48 && delta < 4);
 }
-// Three 24-bit horizontal-gradient bands find probable re-encodes even when
-// their clocks differ. A match only invites review, never automatic rejection.
-function visualTwin(p, index) {
+function sameView(p, q) {
+  return p.scene === q.scene && compatibleContext(p, q) &&
+    Math.abs((q.width * p.height) / (p.width * q.height) - 1) < 0.02 &&
+    diff(q.pixels, p.pixels) < 3.5 && similar(q.emb, p.emb) > 0.965;
+}
+// Three 24-bit horizontal-gradient bands find likely re-encodes within a
+// scene, including those outside the short capture window. Check the first
+// image too so a sequence of tiny changes can't bridge unrelated locations.
+function visualTwin(p, index, bursts) {
   if (!p.pixels || !p.emb || p.preview || !p.width || !p.height) return;
   const px = p.pixels,
     keys = [];
@@ -545,24 +559,21 @@ function visualTwin(p, index) {
     keys.push(key);
   }
   if (details < 10) return;
-  let hit;
   for (const key of keys) {
-    const bucket = index.get(key) || [];
-    if (!hit)
-      hit = bucket.find(
-        (q) =>
-          q.id !== p.id &&
-          Math.abs((q.width * p.height) / (p.width * q.height) - 1) < 0.02 &&
-          diff(q.pixels, p.pixels) < 3.5 &&
-          similar(q.emb, p.emb) > 0.965,
-      );
-    if (!hit) {
-      if (bucket.length >= 10) bucket.shift();
-      bucket.push(p);
-      index.set(key, bucket);
+    const bucket = index.get(key);
+    if (!bucket) continue;
+    for (const q of bucket) {
+      if (q.id === p.id || !sameView(p, q)) continue;
+      const anchor = q.burst ? bursts[q.burst - 1][0] : q;
+      if (anchor === q || sameView(p, anchor)) return q;
     }
   }
-  return hit;
+  for (const key of keys) {
+    const bucket = index.get(key) || [];
+    if (bucket.length >= 10) bucket.shift();
+    bucket.push(p);
+    index.set(key, bucket);
+  }
 }
 // Exact content groups are independent of scene heuristics and mark edits.
 // Never count preview hashes, unreadable rows, or unverified legacy entries.
@@ -570,7 +581,7 @@ export function exactCopies(rows) {
   const byHash = new Map(), photos = [], group = new Map();
   let bytes = 0, cross = 0;
   for (const p of rows) {
-    if (!p.verified || p.preview || p.fail || !/^[0-9a-f]{64}$/.test(p.hash)) continue;
+    if (!p.verified || p.needsCheck || p.preview || p.fail || !/^[0-9a-f]{64}$/.test(p.hash)) continue;
     if (!byHash.has(p.hash)) byHash.set(p.hash, []);
     byHash.get(p.hash).push(p);
   }
@@ -585,6 +596,8 @@ export function exactCopies(rows) {
 }
 export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   const now = Date.now();
+  // Reuse vector norms only within one pass over the current album.
+  const norms = new WeakMap();
   for (const p of rows) {
     clock(p, now);
     quality(p);
@@ -597,18 +610,20 @@ export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   for (let i = 0; i < rows.length; i++) {
     const p = rows[i];
     appendScene(scenes, p, mode);
+    // Only byte-identical copies can be linked across scenes.
+    if (scenes.at(-1).length === 1) visual.clear();
     if (!comparable(p)) continue;
     let twin = p.hash && exact.get(p.hash);
     if (p.hash && !twin) exact.set(p.hash, p);
-    if (!twin) twin = visualTwin(p, visual);
+    if (!twin) twin = visualTwin(p, visual, bursts);
     if (!twin && p.time)
       for (let j = i - 1; j >= Math.max(0, i - 20); j--) {
         const q = rows[j];
-        if (p.time - q.time > 12000) break;
-        if (!twinOf(p, q)) continue;
+        if (p.scene !== q.scene || p.time - q.time > 12000) break;
+        if (!twinOf(p, q, norms)) continue;
         // A slow pan must not turn a long series into one chain.
         const anchor = q.burst ? bursts[q.burst - 1][0] : q;
-        if (p.time - anchor.time > 20000 || !twinOf(p, anchor)) continue;
+        if (anchor !== q && (p.time - anchor.time > 20000 || !twinOf(p, anchor, norms))) continue;
         twin = q;
         break;
       }
@@ -640,6 +655,20 @@ export function organize(rows, limit = 2, density = 10, mode = 'balanced') {
   feature(scenes, limit, density);
   return { scenes, bursts };
 }
+function eligiblePick(p) {
+  return !p.fail && !p.needsCheck && !p.preview;
+}
+function distinctnessPenalty(p, chosen) {
+  let strongest = 0;
+  for (const q of chosen) {
+    if (p === q || (p.burst && q.burst === p.burst) || (p.hash && p.hash === q.hash)) return Infinity;
+    // Reuse this cosine for both the composition check and the ranking.
+    const similarity = similar(p.emb, q.emb);
+    if (near(p, q, similarity)) return Infinity;
+    strongest = Math.max(strongest, similarity);
+  }
+  return strongest * 23;
+}
 // Rank representatives within each scene. Use a day-first pass across
 // scenes so a single long shoot cannot consume the entire album budget.
 export function feature(scenes, limit = 2, density = 10) {
@@ -651,21 +680,19 @@ export function feature(scenes, limit = 2, density = 10) {
       p.feature = false;
       p.pickReason = '';
     }
-    const valid = g.filter((p) => !p.fail && !p.preview && status(p) === 'keep');
+    const valid = g.filter((p) => eligiblePick(p) && status(p) === 'keep');
     const chosen = [];
     for (let k = 0; k < Math.min(limit, Math.ceil(valid.length / 6)); k++) {
       let best = null,
         top = -Infinity;
       for (const p of valid) {
-        if (
-          chosen.some(
-            (q) => p === q || (p.burst && q.burst === p.burst) || (p.hash && p.hash === q.hash) || near(p, q),
-          )
-        )
-          continue;
-        const sim = chosen.reduce((s, q) => Math.max(s, similar(p.emb, q.emb)), 0);
-        const rank = p.score + (p.mark === 'keep' ? 60 : 0) + (p.best ? 4 : 0) - sim * 23;
-        if (rank > top) {
+        // Give explicit inclusion precedence even with a low quality score.
+        const manual = p.mark === 'keep', previousManual = best?.mark === 'keep';
+        if (previousManual && !manual) continue;
+        const penalty = distinctnessPenalty(p, chosen);
+        if (penalty === Infinity) continue;
+        const rank = p.score + (p.best ? 4 : 0) - penalty;
+        if ((manual && !previousManual) || rank > top) {
           best = p;
           top = rank;
         }
@@ -706,11 +733,11 @@ export function feature(scenes, limit = 2, density = 10) {
   for (const c of candidates) take(c, c.p.best ? '连拍优选' : '场景代表照');
   // Keep the automatic choice available when a scene override is released.
   for (const group of scenes) {
-    const fixed = group.filter((p) => p.pinned && !p.fail && !p.preview);
+    const fixed = group.some((p) => p.pinned && eligiblePick(p));
     for (const p of group) {
       p.aiReason = p.pickReason;
-      if (fixed.length) {
-        p.feature = !!p.pinned && !p.fail && !p.preview;
+      if (fixed) {
+        p.feature = !!p.pinned && eligiblePick(p);
         p.pickReason = p.feature ? '手动固定代表照' : '';
       }
     }

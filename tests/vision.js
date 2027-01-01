@@ -18,6 +18,22 @@
     throw Error('Face landmarks unavailable');
   if (photos.some(p => typeof p.blur !== 'boolean' || typeof p.blink !== 'boolean'))
     throw Error('Missing classifications');
+  // Use freshly inferred pixels and vectors. Remove the digest and vary
+  // only the synthetic capture metadata to isolate visual matching.
+  const base = +new Date(2025, 4, 16, 10);
+  let local = 0;
+  for (const photo of photos) {
+    const frame = { ...photo, sample: null, hash: null, exif: true, time: base, loc: [30, 120] };
+    const pair = [{ ...frame, id: 'a' }, { ...frame, id: 'b', time: base + 60000 }];
+    local += engine.organize(pair).bursts.length;
+    pair[1].loc = [31, 120];
+    if (engine.organize(pair).bursts.length) throw Error('Visual grouping ignored GPS');
+    pair[1].loc = frame.loc;
+    pair[1].time += 86400000;
+    if (engine.organize(pair).bursts.length) throw Error('Visual grouping ignored date');
+  }
+  if (!local) throw Error('No within-scene visual matches');
   window.chrome.webview.postMessage('PASS | vision CPU inference on ' + photos.length +
-    ' bundled photos, ' + faces.length + ' face detections (smoke test only)');
+    ' bundled photos, ' + faces.length + ' face detections, ' + local +
+    ' local matches, GPS and date separation (smoke test only)');
 })().catch(e => window.chrome.webview.postMessage('FAIL | vision ' + e.message));

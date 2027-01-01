@@ -124,6 +124,11 @@ function refresh() {
   copies = exactCopies(rows);
   render();
 }
+// A pick quota never changes the scene boundaries, quality or copy index.
+function refreshPicks() {
+  feature(scenes, limit, density);
+  render();
+}
 const changesWhileLoading = new Map();
 async function switchAlbum(key) {
   if (session) await db('stopSharing');
@@ -1501,7 +1506,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r8</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r10</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1797,12 +1802,13 @@ document.addEventListener('click', async (e) => {
         target.textContent = '未完成 · ' + e.message;
       }
       break;
-    case 'savePref':
+    case 'savePref': {
       if ($('stayResident').checked !== !!home.tray) home=await db('tray');
       if ($('loginRun').checked !== !!home.startup) home=await db('startup');
       if (session?.trip) return notify('请先结束旅行同步，再修改精选设置');
       limit = Number($('limit').value);
-      if (grouping !== $('groupMode').value) {
+      const regroup = grouping !== $('groupMode').value;
+      if (regroup) {
         group = 0;
         paging = 0;
       }
@@ -1812,8 +1818,10 @@ document.addEventListener('click', async (e) => {
       localStorage.limit = limit;
       localStorage.peek = $('prefQuick').checked ? '1' : '0';
       dialog.close();
-      refresh();
+      if (regroup) refresh();
+      else refreshPicks();
       break;
+    }
     case 'about':
       about();
       break;
@@ -1847,7 +1855,8 @@ document.addEventListener('change', (e) => {
     else localStorage.sceneMode = grouping = e.target.value;
     paging = 0;
     group = 0;
-    refresh();
+    if (e.target.id === 'pickMode') refreshPicks();
+    else refresh();
     content.scrollTop = 0;
     return;
   }

@@ -108,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.6-r3  ·  本地智能选片";
+      Text="拾帧 0.9.6-r5  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -195,7 +195,8 @@ namespace Shizhen {
       bool head=url.Query=="?head=1",scan=url.Query=="?scan=1",small=scan||url.Query=="?fresh=1";
       var task=ev.GetDeferral();
       try{
-        Frame result=await Task.Run(()=>Originals.Read(item,head,Mime(item.path),small,scan?new Func<string,bool>(catalog.Cached):null));
+        bool inspect=url.Query=="?inspect=1";
+        Frame result=await Task.Run(()=>Originals.Read(item,head,Mime(item.path),small,scan?new Func<string,bool>(catalog.Cached):null,inspect));
         if(!IsDisposed){
           if(result==null){ev.Response=Response(null,409,"text/plain");return;}
           var resp=Response(new MemoryStream(result.bytes,false),200,result.type);
@@ -337,11 +338,12 @@ namespace Shizhen {
             }catch(Exception ex){Send(new{type="db",seq=seq,error=ex.Message});}
             break;
           case "export":
-            using(var d=new SaveFileDialog{Filter="选片清单|*.json",FileName="拾帧选片清单-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json",OverwritePrompt=true}){
+            string title=data.ContainsKey("report")&&data["report"]=="assessment"?"初筛抽检汇总":"选片清单";
+            using(var d=new SaveFileDialog{Filter=title+"|*.json",FileName="拾帧"+title+"-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json",OverwritePrompt=true}){
               if(d.ShowDialog(this)==DialogResult.OK){
                 if(!d.FileName.EndsWith(".json",StringComparison.OrdinalIgnoreCase))throw new IOException("请选择 .json 文件。");
                 File.WriteAllText(d.FileName,data["text"],new UTF8Encoding(false));
-                Send(new{type="toast",message="清单已保存"});
+                Send(new{type="toast",message=title+"已保存"});
               }
             }
             break;

@@ -3,7 +3,8 @@ param(
   [string]$Platform,
   [string]$Decoder,
   [string]$Fixtures,
-  [string]$MoreRaw
+  [string]$MoreRaw,
+  [switch]$Vision
 )
 $ErrorActionPreference='Stop'
 function Invoke-PhotoRegression {
@@ -24,6 +25,7 @@ if($MoreRaw){$MoreRaw=(Resolve-Path -LiteralPath $MoreRaw).Path}
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
   & ./tests/run.ps1
+  if($Vision){& ./tests/vision.ps1}
   & ./tests/sync.ps1 -Jdk $Jdk
   $gallery=@('tests/gallery.py')
   if($Platform){$gallery+=@('--jdk',$Jdk,'--platform',$Platform)}

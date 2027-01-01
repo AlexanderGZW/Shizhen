@@ -112,7 +112,7 @@ namespace Shizhen {
       }
       return false;
     }
-    internal static Frame Read(Entry item,bool head,string mime,bool small,Func<string,bool> cached){
+    internal static Frame Read(Entry item,bool head,string mime,bool small,Func<string,bool> cached,bool inspect=false){
       var file=new FileInfo(item.path);
       if(file.Length!=item.size||file.LastWriteTimeUtc.Ticks!=item.version)return null;
       if(!head&&item.size>200*1024*1024)throw new InvalidDataException();
@@ -122,7 +122,7 @@ namespace Shizhen {
       slots.Wait();
       try{
         Frame frame;
-        if(!small)lock(gate){if(cache.TryGetValue(item.id,out frame))return frame;}
+        if(!small&&!inspect)lock(gate){if(cache.TryGetValue(item.id,out frame))return frame;}
         var bytes=ReadBytes(item,false);
         native=native||IsHeic(bytes);
         // Browsers can display a partially received JPEG. Check scan boundaries
@@ -130,14 +130,14 @@ namespace Shizhen {
         bool jpeg=bytes.Length>=2&&bytes[0]==0xff&&bytes[1]==0xd8;
         if(!native&&(jpeg||ext==".jpg"||ext==".jpeg"||ext==".jfif")&&!ContainerIntegrity.Jpeg(bytes))
           throw new InvalidDataException("Incomplete JPEG");
-        if(!native&&!small)return new Frame{bytes=bytes,type=mime};
+        if(!native&&!small&&!inspect)return new Frame{bytes=bytes,type=mime};
         string hash;
         using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
         if(cached!=null&&cached(hash))
           return new Frame{bytes=new byte[]{0},type="application/octet-stream",hash=hash,reuse=true};
         if(!native)return new Frame{bytes=bytes,type=mime,hash=hash};
         frame=Decode(bytes,raw.Contains(ext),small);frame.hash=hash;
-        if(!small&&frame.bytes.Length<=32*1024*1024)lock(gate){
+        if(!small&&!inspect&&frame.bytes.Length<=32*1024*1024)lock(gate){
           if(!cache.ContainsKey(item.id)){
             while(order.Count>=2)cache.Remove(order.Dequeue());
             cache[item.id]=frame;order.Enqueue(item.id);

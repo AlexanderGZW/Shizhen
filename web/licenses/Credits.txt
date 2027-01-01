@@ -1,4 +1,4 @@
-拾帧 Windows 0.9.6-r3
+拾帧 Windows 0.9.6-r5
 
 MediaPipe Tasks Vision 0.10.22-rc.20250304
 Copyright Google LLC / The MediaPipe Authors. Apache License 2.0

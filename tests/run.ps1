@@ -3,6 +3,8 @@ Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
   node --check web/app.js
   if($LASTEXITCODE -ne 0){throw "UI syntax check failed"}
+  node --check web/checkPanel.js
+  if($LASTEXITCODE -ne 0){throw "Assessment UI syntax check failed"}
   node test.mjs
   if($LASTEXITCODE -ne 0){throw "JS tests failed"}
   $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

@@ -69,6 +69,10 @@ namespace Shizhen {
       Exec("CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,pathkey TEXT NOT NULL,data TEXT NOT NULL)");
       Exec("CREATE INDEX IF NOT EXISTS ix_path ON sources(pathkey)");
       Exec("CREATE TABLE IF NOT EXISTS analysis(token TEXT PRIMARY KEY,meta TEXT NOT NULL,quality INTEGER NOT NULL)");
+      // Only verified originals can receive a human assessment. Identical
+      // content shares one answer, removed when the last analysis is swept.
+      Exec("CREATE TABLE IF NOT EXISTS assessments(token TEXT PRIMARY KEY REFERENCES analysis(token) ON DELETE CASCADE,"+
+        "blink TEXT NOT NULL CHECK(blink IN ('yes','no','unknown')),blur TEXT NOT NULL CHECK(blur IN ('yes','no','unknown')))");
       Exec("CREATE TABLE IF NOT EXISTS thumbs(token TEXT PRIMARY KEY REFERENCES analysis ON DELETE CASCADE,image BLOB)");
       Exec("CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY REFERENCES sources,album TEXT,title TEXT,mark TEXT,token TEXT REFERENCES analysis)");
       // While the source is unreadable, keep the digest behind its manual
@@ -323,6 +327,20 @@ namespace Shizhen {
             var chunk=m["key"]=="*"?Query(select+"ORDER BY p.id LIMIT 384",m["after"]):Query(select+"AND p.album=? ORDER BY p.id LIMIT 384",m["after"],m["key"]);
             if(m.ContainsKey("compact")&&m["compact"]=="1")return new AlbumPage(chunk);
             return chunk;
+          case "assessments":
+            const string labels="SELECT x.token,x.blink,x.blur FROM assessments x JOIN analysis a USING(token) WHERE a.quality=2 "+
+              "AND EXISTS(SELECT 1 FROM photos p WHERE p.token=x.token";
+            return m["key"]=="*"?Query(labels+")"):Query(labels+" AND p.album=?)",m["key"]);
+          case "assess":
+          case "unassess":{
+            var digest=m["hash"];
+            if(digest.Length!=64||digest.Any(c=>!(c>='0'&&c<='9'||c>='a'&&c<='f'))||
+              One("SELECT 1 FROM photos JOIN analysis USING(token) WHERE id=? AND token=? AND quality=2",m["id"],digest)==null)
+              throw new IOException("原片记录已变化，请重新打开相册");
+            if(m["op"]=="unassess")Exec("DELETE FROM assessments WHERE token=?",digest);
+            else Exec("INSERT OR REPLACE INTO assessments(token,blink,blur) VALUES(?,?,?)",digest,m["blink"],m["blur"]);
+            break;
+          }
           case "storyEdit":
             return StoryEdit(m["id"],m["field"],m["value"],long.Parse(m["rev"]),m["members"].Split(','));
           case "markOf":return MarkOf(m["id"]);

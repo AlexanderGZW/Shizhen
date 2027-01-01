@@ -1228,3 +1228,75 @@ kbd {
   font-size: 16px;
   color: var(--mint);
 }
+
+/* Independent, local assessments. Hide predictions while labeling. */
+dialog:has(.assessment) {
+  width: min(770px, 94vw);
+}
+dialog:has(.checkBody) {
+  width: min(1240px, 96vw);
+  max-height: 96vh;
+}
+.checkCount {
+  font-size: 15px;
+  margin: 18px 0 6px;
+}
+.checkCount strong {
+  color: var(--mint);
+  font-variant-numeric: tabular-nums;
+}
+.assessment table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 18px 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.assessment :is(td, th) {
+  padding: 13px 6px;
+  border-bottom: 1px solid #3b3e42;
+}
+.assessment th:first-child { text-align: left; }
+.assessment thead { font-size: 13px; color: var(--sub); }
+.assessment td:nth-last-child(-n+2) { color: var(--mint); }
+.checkBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 245px;
+  gap: 22px;
+}
+.checkImage {
+  height: clamp(360px, 100vh - 238px, 900px);
+  background: #101113;
+  border-radius: 10px;
+  overflow: auto;
+  display: grid;
+  grid-template: 100% / 100%;
+}
+.checkImage p { place-self: center; padding: 18px; }
+.checkImage img { width: 100%; height: 100%; object-fit: contain; }
+.checkImage.actual img { width: auto; height: auto; margin: auto; }
+.checkActions { display: flex; gap: 6px; }
+.checkActions button { padding: 0 10px; }
+.checkFields fieldset {
+  border: none;
+  padding: 0;
+  margin: 18px 0 10px;
+}
+.checkFields legend { font-weight: 600; margin-bottom: 8px; }
+.checkFields label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  margin: 0 6px 6px 0;
+  background: var(--side);
+  border-radius: 7px;
+  border: 1px solid #3b3e42;
+  cursor: pointer;
+}
+.checkFields input { accent-color: var(--mint); margin: 0; }
+.checkFields label:has(:checked) { border-color: var(--mint); color: var(--mint); }
+.checkFields fieldset:disabled { opacity: 0.54; }
+.checkFields .checkError { color: #ffad85; }
+.checkFields .btn[data-check=remove], .checkFields .btn[data-check=confirm] { margin-top: 10px; }
+.assessment .foot { margin-top: 12px; }

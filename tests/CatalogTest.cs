@@ -21,6 +21,38 @@ namespace Shizhen {
     static void Assert(bool condition,string message){
       if(!condition)throw new Exception(message);
     }
+    static void AssessmentTest(){
+      string digest=new string('a',64);
+      db.Register(new[]{"f","g","h"}.Select(id=>new Entry{id=id,path="test/"+id,name=id}));
+      Start("f,g,h");
+      Commit(new Catalog.Record{id="f",hash=digest,meta="{}"},
+             new Catalog.Record{id="g",hash=digest,reuse=true},
+             new Catalog.Record{id="h",hash=digest,meta="{}",preview=true});
+      Op("finish");
+      Op("assess","id","f","hash",digest,"blink","yes","blur","unknown");
+      var entries=(List<string[]>)Op("assessments","key","42");
+      Assert(entries.Count==1&&entries[0].SequenceEqual(new[]{digest,"yes","unknown"}),"distinct labels");
+      Assert(((List<string[]>)Op("assessments","key","other")).Count==0,"assessment scope");
+      Assert((string)Op("markOf","id","f")=="","human label is not a mark");
+      bool blocked=false;
+      try{Op("assess","id","h","hash",digest,"blink","no","blur","no");}catch(IOException){blocked=true;}
+      Assert(blocked,"cannot label preview with someone else's digest");
+      blocked=false;
+      try{Op("assess","id","g","hash",new string('b',64),"blink","no","blur","yes");}catch(IOException){blocked=true;}
+      Assert(blocked,"stale photo cannot overwrite label");
+      blocked=false;
+      try{Op("assess","id","g","hash",digest,"blink","invalid","blur","yes");}catch(IOException){blocked=true;}
+      Assert(blocked,"label values are constrained");
+      Assert(((List<string[]>)Op("assessments","key","*")).Single()[1]=="yes","invalid edit kept answer");
+      Op("unassess","id","g","hash",digest);
+      Assert(((List<string[]>)Op("assessments","key","*")).Count==0,"remove a shared answer");
+      Op("assess","id","g","hash",digest,"blink","no","blur","yes");
+      Op("forget","key","42");
+      db.Register(new[]{new Entry{id="f",path="test/f",name="f"}});
+      Start("f");Commit(new Catalog.Record{id="f",hash=digest,meta="{}"});Op("finish");
+      Assert(((List<string[]>)Op("assessments","key","*")).Count==0,"last copy removed clears labels");
+      Console.WriteLine("PASS | SQLite assessment scope, duplicate editing, validation and cleanup");
+    }
     static void Main(){
       Catalog.CheckManifest();
       Catalog.CheckIntegrityUpgrade();
@@ -84,6 +116,7 @@ namespace Shizhen {
         Assert(db.Cached("D")&&Start("d,e").cached==2,"new portrait cache");
         Op("finish");
         Assert(((List<string[]>)Op("list","key","42","after",""))[0][4]=="keep","upgrade preserves mark");
+        AssessmentTest();
       }
       Console.WriteLine("PASS: SQLite rollback, restart, queue, dedup, marks, compaction and removal");
     }

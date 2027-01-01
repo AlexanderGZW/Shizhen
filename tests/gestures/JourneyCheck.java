@@ -35,8 +35,9 @@ final class JourneyCheck {
         }
         store.publish(KEY,"QA");
     }
-    Album album(){
-        for(Album a:store.albums())if(a.key.equals(KEY))return a;
+    Album album(){return album(KEY);}
+    Album album(String key){
+        for(Album a:store.albums())if(a.key.equals(key))return a;
         throw new AssertionError("trip album missing");
     }
     Photo photo(String ref){
@@ -51,6 +52,84 @@ final class JourneyCheck {
     }
     void reset(){
         store.db().execSQL("DELETE FROM edits WHERE album=?",new Object[]{KEY});
+    }
+    static final String SCOPE="trip-version16",DATE="20250817103500:1:JPG";
+    void snapshot(String ref,Object tag,Boolean canPin,boolean swap,String date)throws Exception{
+        Journey.begin(store.db());
+        store.begin();
+        for(int i=0;i<2;i++){
+            JSONObject row=new JSONObject().put("key",i==0?ref:B).put("group",1).put("cluster",ref)
+                .put("reason",i==0?3:0).put("f",0).put("fv",0).put("pv",0).put("p",0);
+            if(canPin!=null)row.put("canPin",canPin);
+            if(tag!=null)row.put("cacheTag",i==0?tag:token('k'));
+            Gallery.stageSnapshot(store,row,i==0?date:DATE,swap?1-i:i);
+        }
+        store.publish(SCOPE,"QA");
+    }
+    Photo current(String ref){
+        for(Photo p:store.page(SCOPE,0,0,false))if(ref.equals(p.ref))return p;
+        throw new AssertionError("missing current photo");
+    }
+    void identity(Context context)throws Exception{
+        snapshot(A,OLD,true,false,DATE);
+        byte[] tile={1,2,3};
+        long first=store.tileId(SCOPE,0),other=store.tileId(SCOPE,1);
+        store.write(first,tile);store.write(other,tile);
+        Photo stale=current(A);
+        snapshot(A,OLD,true,true,DATE);
+        expect(first==store.tileId(SCOPE,1)&&Arrays.equals(store.read(first),tile),"reordered cache lost");
+        snapshot(A,NEW,true,true,DATE);
+        expect(first!=store.tileId(SCOPE,1)&&store.read(first)==null,"reused stale thumbnail");
+        expect(other==store.tileId(SCOPE,0)&&store.cached(other),"unrelated cache lost");
+        expect(!Journey.edit(store,album(SCOPE),stale,false),"stale favorite accepted");
+        expect(!Journey.edit(store,album(SCOPE),stale,true),"stale representative accepted");
+        store.db().execSQL("DELETE FROM edits WHERE album=?",new Object[]{SCOPE});
+        snapshot(A,NEW,true,true,DATE);
+        long before=current(A).id;
+        store.write(before,tile);
+        Journey.edit(store,album(SCOPE),current(A),true);
+        Journey.edit(store,album(SCOPE),current(A),false);
+        try(RestoreFiles jobs=new RestoreFiles(context)){
+            jobs.request(A,"QA");
+            snapshot(NEW,NEW,true,true,DATE);
+            List<Journey.Edit> queue=Journey.pending(store.db(),SCOPE);
+            expect(queue.size()==2&&queue.get(0).slot==-1&&queue.get(1).slot==-1,"orphan edits lost");
+            expect(!current(NEW).favorite&&!current(NEW).pinned&&store.read(before)==null,"wrong replacement");
+            Journey.edit(store,album(SCOPE),current(B),false);
+            List<String> sent=new ArrayList<>();
+            Journey.Edit conflict=Journey.send(store,msg->{
+                sent.add(msg);
+                return "{\"ok\":true,\"rev\":1}";
+            },SCOPE,()->{});
+            expect(sent.equals(Collections.singletonList("EDIT 0 F 0 1"))&&conflict!=null&&conflict.slot==-1
+                &&album(SCOPE).pending==2,"misrouted pending changes");
+            String wanted="SELECT ref FROM wanted";
+            expect(!jobs.keys(wanted).contains(NEW),"new photo preselected");
+            char[] digest=new char[64];Arrays.fill(digest,'1');
+            RestoreFiles.Item next=new RestoreFiles.Item(new JSONObject().put("reference",NEW)
+                .put("hash",new String(digest)).put("size",128).put("name","qa.jpg"),0);
+            jobs.finish(next,"verified","QA");
+            expect(jobs.keys(wanted).contains(A),"old request removed");
+        }
+        snapshot(NEW,NEW,false,false,DATE);
+        snapshot(NEW,null,null,false,DATE);
+        expect(!current(NEW).canPin,"old peer cleared restriction");
+        snapshot(NEW,NEW,true,false,DATE);
+        expect(current(NEW).canPin,"verified photo blocked");
+        long safe=current(NEW).id;
+        store.write(safe,tile);
+        for(Object bad:new Object[]{JSONObject.NULL,"",17,"+",OLD.substring(1)+"+"}){
+            try{snapshot(NEW,bad,true,false,DATE);failures.add("bad cache tag accepted");}
+            catch(IOException expected){}
+            expect(current(NEW).id==safe&&store.cached(safe),"malformed snapshot committed");
+        }
+        char[] bytes=new char[64];Arrays.fill(bytes,'a');
+        String hash=new String(bytes),raw="20250817103500:1:KDC:"+hash;
+        snapshot(NEW,OLD,true,false,raw);
+        store.write(current(NEW).id,tile);
+        snapshot(NEW,NEW,true,false,raw);
+        expect(Arrays.equals(tile,store.rawTile(hash)),"lost RAW digest cache");
+        store.remove(SCOPE);
     }
     void exercise()throws Exception{
         try(SQLiteDatabase v2=SQLiteDatabase.create(null)){
@@ -144,6 +223,10 @@ final class JourneyCheck {
         test.expect(B.equals(preview.ref)&&preview.favorite&&!preview.pick,"preview favorite in UI");
     }
     static void run(Context context)throws Exception{
-        try(GalleryStore store=new GalleryStore(context)){new JourneyCheck(store).exercise();}
+        try(GalleryStore store=new GalleryStore(context)){
+            JourneyCheck check=new JourneyCheck(store);
+            check.identity(context);
+            check.exercise();
+        }
     }
 }

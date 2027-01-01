@@ -84,6 +84,21 @@ public class LinkTest{
   public static void main(String[] args)throws Exception{
     Scanner input=new Scanner(System.in);
     String code=input.nextLine();String[] fields=code.split("\\|");
+    if(code.equals("identity16")){
+      // Relay the three authorized responses to the in-process assertions.
+      for(int protocol=9;protocol<=11;protocol++){
+        Link link=new Link(input.nextLine());
+        try{
+          String hello=link.connect();
+          verify(hello.contains("\"protocol\":"+protocol));
+          if(protocol!=11)System.out.println(hello);
+          if(protocol==10)System.out.println(link.call("MOMENTS 0"));
+          if(protocol==11)System.out.println(link.call("LIST 0"));
+          link.call("CLOSE");
+        }finally{link.close();}
+      }
+      return;
+    }
     if(!code.startsWith("SZ11|"))deny("SZ11"+code.substring(code.indexOf('|')));
     if(code.startsWith("SZ11|")){
       deny(code.replace("SZ11|","SZ10|"));

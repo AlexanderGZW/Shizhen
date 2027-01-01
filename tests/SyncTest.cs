@@ -7,6 +7,10 @@ using System.Security.Cryptography;
 using System.Collections.Generic;
 using System.Web.Script.Serialization;
 namespace Shizhen {
+  sealed partial class Catalog {
+    // Only in this isolated test database, reproduce the pre-upgrade schema.
+    internal void SimulateOlderCatalog(){Exec("DROP TABLE photoGeneration");}
+  }
   class SyncTest {
     static void Check(bool value,string msg){if(!value)throw new Exception(msg);}
     static Catalog catalog;
@@ -71,9 +75,147 @@ namespace Shizhen {
         "explicit desktop release changed an unrelated pin");
       Console.WriteLine("PASS | SZ10 preview guard, hidden pin retention, favorites, reconnect and late invalidation");
     }
+    const string identityLabel="20240301123500:1:JPG";
+    static string Anonymous(string text){
+      using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text)))
+        .TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
+    class Page{
+      public string snapshot{get;set;}
+      public Item[] items{get;set;}
+      public class Item{
+        public string key{get;set;}
+        public string cluster{get;set;}
+        public string cacheTag{get;set;}
+        public string reference{get;set;}
+      }
+    }
+    class Identity{
+      public string gallery,trip,key,cluster,restore,tag,previewTag,otherTag,otherKey;
+    }
+    static Identity ReadIdentity(string[] args,string hash){
+      var port=new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")};
+      var ids=new[]{"identity16","preview16","control16"};
+      var only=new[]{ids[0]};
+      var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
+        UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+      using(var gallery=new SyncSession(catalog,port,only,new[]{identityLabel},(a,b,c)=>{},null,null,"album"))
+      using(var trip=new SyncSession(catalog,port,ids,new[]{identityLabel+"/1/5",identityLabel+"/1/0",identityLabel+"/2/4"},
+        (a,b,c)=>{},null,null,"trip","42"))
+      using(var restore=new SyncSession(catalog,port,new string[0],new string[0],(a,b,c)=>{},restore:catalog.RecoveryList(only,null)))
+      using(var test=Process.Start(pi)){
+        test.StandardInput.WriteLine("identity16");
+        test.StandardInput.WriteLine(gallery.code);
+        test.StandardInput.WriteLine(trip.code);
+        test.StandardInput.WriteLine(restore.code);
+        test.StandardInput.Close();
+        var js=new JavaScriptSerializer();
+        var album=js.Deserialize<Page>(test.StandardOutput.ReadLine());
+        var journey=js.Deserialize<Page>(test.StandardOutput.ReadLine());
+        var data=test.StandardOutput.ReadLine();
+        var rows=js.Deserialize<Page>(data).items;
+        var recovery=test.StandardOutput.ReadLine();
+        Check(test.WaitForExit(8000)&&test.ExitCode==0,"identity transport");
+        Check(!data.Contains(ids[0])&&!data.Contains(hash.ToUpperInvariant())&&!data.Contains(hash.ToLowerInvariant())&&
+          !data.Contains("digest")&&!data.Contains("generation")&&!recovery.Contains("generation")&&
+          !(data+recovery).Contains(catalog.StoryLibrary())&&!(data+recovery).Contains("ShizhenSync-"),"private identity exposed");
+        var reference=js.Deserialize<Page>(recovery).items.Single().reference;
+        Check(reference==rows[0].key&&rows[0].cluster==rows[1].cluster,"trip/restore identity mismatch");
+        return new Identity{gallery=album.snapshot,trip=journey.snapshot,key=rows[0].key,restore=reference,
+          cluster=rows[0].cluster,tag=rows[0].cacheTag,previewTag=rows[1].cacheTag,otherTag=rows[2].cacheTag,otherKey=rows[2].key};
+      }
+    }
+    static string SaveIdentity(string root,byte value,DateTime time,bool lower=false){
+      string path=Path.Combine(root,"identity16.jpg");
+      byte[] bytes=Enumerable.Repeat(value,4096).ToArray();
+      File.WriteAllBytes(path,bytes);File.SetLastWriteTimeUtc(path,time);
+      catalog.Register(new[]{new Entry{id="identity16",path=path,size=bytes.Length,version=time.Ticks}});
+      string hash;
+      using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
+      TripRecord(root,"identity16",lower?hash.ToLowerInvariant():hash);
+      return hash;
+    }
+    static void CheckIdentity(string[] args,string root){
+      Directory.CreateDirectory(root);
+      string legacy=Path.Combine(root,"legacy.json");
+      var time=new DateTime(2024,3,1,12,35,0,DateTimeKind.Utc);
+      Identity first,second;
+      RestoreEntry[] old;
+      using(var db=new Catalog(root,legacy)){
+        catalog=db;Op("migrated");
+        string hash=SaveIdentity(root,1,time);
+        TripRecord(root,"preview16",null,preview:true);
+        TripRecord(root,"control16",hash);
+        db.SimulateOlderCatalog();
+      }
+      using(var db=new Catalog(root,legacy)){
+        catalog=db;
+        string hash=SaveIdentity(root,1,time);
+        first=ReadIdentity(args,hash);
+        old=catalog.RecoveryList(new[]{"identity16"},null);
+        Check(first.trip==Anonymous(catalog.StoryLibrary()+"|trip|42")&&first.key==Anonymous(first.trip+"|identity16")&&
+          first.gallery==Anonymous("identity16|"+identityLabel),"legacy snapshot compatibility");
+        second=ReadIdentity(args,SaveIdentity(root,2,time));
+        Console.WriteLine("same-ID replacement | SZ9 rotated={0}, SZ10 rotated={1}, SZ11 rotated={2}, cluster rotated={3}, cacheTag present={4}",
+          first.gallery!=second.gallery,first.key!=second.key,first.restore!=second.restore,first.cluster!=second.cluster,second.tag!=null);
+        Check(first.key!=second.key&&first.gallery!=second.gallery&&first.cluster!=second.cluster&&first.trip==second.trip,
+          "stale album/restore identity after same-size same-time replacement");
+        Check(first.otherKey==second.otherKey&&first.otherTag==second.otherTag&&first.tag!=first.otherTag&&first.tag!=second.tag,
+          "thumbnail identity must be scoped to photo and content");
+        Check(!catalog.CanShare(null,old),"stale recovery grant");
+      }
+      using(var db=new Catalog(root,legacy)){
+        catalog=db;
+        string hash=SaveIdentity(root,2,time,true);
+        var reopened=ReadIdentity(args,hash);
+        Check(reopened.gallery==second.gallery&&reopened.key==second.key&&reopened.cluster==second.cluster&&
+          reopened.tag==second.tag,"restart or digest case changed identity");
+        Check(reopened.previewTag!=second.previewTag&&new[]{first.tag,second.tag,second.previewTag,reopened.previewTag}.All(
+          t=>t!=null&&System.Text.RegularExpressions.Regex.IsMatch(t,@"\A[A-Za-z0-9_-]{43}\z")),"preview must be scoped to session");
+        Check(db.SuspendVerified("identity16",hash.ToLowerInvariant()),"suspend replacement");
+        TripRecord(root,"identity16",null,preview:true);
+        var restored=ReadIdentity(args,SaveIdentity(root,2,time));
+        Check(restored.key==second.key&&restored.tag==second.tag,"preview invalidated verified generation");
+        var again=ReadIdentity(args,SaveIdentity(root,1,time));
+        Check(again.key!=first.key&&again.key!=second.key&&again.gallery!=first.gallery&&!db.CanShare(null,old),
+          "return to earlier bytes revived a stale grant");
+        CheckReimport(args,root,time,first,again);
+      }
+      Console.WriteLine("PASS | SZ9/10/11 generation, compatibility, preview isolation, restart and replacement cycle");
+    }
+    static void CheckReimport(string[] args,string root,DateTime time,Identity legacy,Identity previous){
+      const string id="identity16";
+      var ids=new[]{id};
+      var stale=catalog.RecoveryList(ids,null);
+      Op("forget","key","42");
+      string hash=SaveIdentity(root,1,time);
+      TripRecord(root,"preview16",null,preview:true);
+      TripRecord(root,"control16",hash);
+      var current=ReadIdentity(args,hash);
+      Check(current.trip==legacy.trip&&current.key!=legacy.key&&current.key!=previous.key&&
+        current.gallery!=legacy.gallery&&current.gallery!=previous.gallery&&!catalog.CanShare(null,stale),
+        "forget/reimport revived earlier mobile identity");
+      var grant=catalog.RecoveryList(ids,null);
+      Op("begin","job","{\"key\":\"42\",\"title\":\"test\",\"recheck\":true}","ids",id);
+      Check(!catalog.CanShare(ids,null)&&!catalog.CanShare(null,grant)&&
+        catalog.CanShare(null,new[]{new RestoreEntry{backup=true}}),"pending scan must isolate only album grants");
+      Op("discard");
+      Check(catalog.CanShare(ids,null)&&catalog.CanShare(null,grant),"discard did not restore access");
+      Check(catalog.MarkIf(id,"","keep")&&catalog.StoryEdit(id,"F","1",0,ids).ok,"setup path inheritance");
+      string moved="newid16";
+      catalog.Register(new[]{new Entry{id=moved,path=Path.Combine(root,id+".jpg"),size=4096,version=time.AddSeconds(1).Ticks}});
+      TripRecord(root,moved,hash);
+      Check(catalog.MarkOf(moved)=="keep"&&catalog.StoryState()[moved][1]=="1"&&
+        catalog.RecoveryList(new[]{moved},null)[0].generation!=grant[0].generation,"path inherited authorization");
+      var back=ReadIdentity(args,SaveIdentity(root,1,time));
+      Check(back.key!=current.key&&back.key!=legacy.key&&!catalog.CanShare(null,grant)&&
+        catalog.MarkOf(id)=="keep"&&catalog.StoryState()[id][1]=="1","same-path round trip mixed decisions and grants");
+      Console.WriteLine("PASS | pending scan guard, home recovery, forget/reimport, same path ID change and decision retention");
+    }
     static void Run(string[] args){
       var root=Path.Combine(Path.GetTempPath(),"ShizhenSync-"+Guid.NewGuid().ToString("N"));
       Directory.CreateDirectory(root);
+      CheckIdentity(args,Path.Combine(root,"identity"));
       using(var db=new Catalog(root,Path.Combine(root,"legacy.json"))){
         catalog=db;Op("migrated");
         string file=Path.Combine(root,"privatePhoto.jpg");

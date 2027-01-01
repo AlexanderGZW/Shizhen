@@ -278,6 +278,21 @@ final class Gallery {
         if(data.getInt("offset")!=pos||items.length()==0||items.length()>max||pos+items.length()>n)throw new IOException();
         return items;
     }
+    static void stageSnapshot(GalleryStore db,JSONObject moment,String s,int slot)throws Exception{
+        if(!s.matches("[0-9]{14}:[0-3]:[A-Z0-9]{1,8}(:[a-f0-9]{64})?"))throw new IOException();
+        String[] fields=s.split(":");
+        if(!fields[0].equals("00000000000000"))java.time.LocalDateTime.parse(fields[0],GalleryImages.FORMAT);
+        String version=s;
+        if(moment!=null&&moment.has("cacheTag")){
+            Object tag=moment.get("cacheTag");
+            if(!(tag instanceof String)||!((String)tag).matches("[a-zA-Z0-9_-]{43}"))throw new IOException();
+            version="trip:"+tag+":"+s;
+        }
+        // The phone also looks up RAW previews by the digest of a local file.
+        if(fields.length==4)version="raw:"+fields[3];
+        String ref=moment==null?""+slot:Journey.stage(db.db(),moment,slot);
+        db.stage(ref,version,fields[0],Integer.parseInt(fields[1]),fields[2]);
+    }
     void download(Link link,String key,String title,int n){
         int e=++epoch;selected=-1;mode=0;ui.title(link.journey?"同步旅行相册":"保存离线相册",this::library);ui.state("正在读取日期…");
         ProgressBar bar=new ProgressBar(ui,null,android.R.attr.progressBarStyleHorizontal);
@@ -296,12 +311,8 @@ final class Gallery {
                 JSONArray data=link.journey?read(link,"MOMENTS",at,256,n):null;
                 if(data!=null&&dates.length()!=data.length())throw new IOException();
                 for(int j=0;j<dates.length();j++){
-                    String s=dates.getString(j);
-                    if(!s.matches("[0-9]{14}:[0-3]:[A-Z0-9]{1,8}(:[a-f0-9]{64})?"))throw new IOException();
-                    String[] fields=s.split(":");
-                    if(!fields[0].equals("00000000000000"))java.time.LocalDateTime.parse(fields[0],GalleryImages.FORMAT);
-                    String ref=data==null?""+at:Journey.stage(db.db(),data.getJSONObject(j),at);
-                    db.stage(ref,fields.length==4?"raw:"+fields[3]:s,fields[0],Integer.parseInt(fields[1]),fields[2]);at++;
+                    stageSnapshot(db,data==null?null:data.getJSONObject(j),dates.getString(j),at);
+                    at++;
                 }
             }
             check(e);db.publish(key,title);
@@ -800,9 +811,9 @@ final class Gallery {
         selected=-1;
         ui.state("两端记录均已保留");
         String action=edit.field.equals("P")?(edit.val==1?"设为代表":"解除固定"):(edit.val==1?"收藏":"取消收藏");
-        String which=edit.slot<0?"照片已移出共享范围":pretty(edit.stamp)+" · 场景 "+edit.scene+" · 第 "+(edit.slot+1)+" 张";
+        String which=edit.slot<0?"原片已更换或不在本次共享范围内":pretty(edit.stamp)+" · 场景 "+edit.scene+" · 第 "+(edit.slot+1)+" 张";
         String reason=edit.blocked?"原片尚未通过电脑核验。选「稍后处理」保留手机选择，核验后重新同步。":
-            edit.slot<0?"请在电脑确认共享范围。":edit.regrouped()?"电脑分组已改变。":"电脑已有新选择。";
+            edit.slot<0?"这条改动不会应用到其他照片。选「稍后处理」保留改动，确认电脑共享范围后再同步。":edit.regrouped()?"电脑分组已改变。":"电脑已有新选择。";
         ui.root.addView(ui.text(which+"\n手机选择了「"+action+"」。"+reason,16,ui.INK));
         if(edit.slot>=0&&!edit.regrouped()&&!edit.blocked){
             LinearLayout row=ui.box(0);ui.root.addView(row,ui.layout(-1,0,1));
@@ -827,7 +838,7 @@ final class Gallery {
             post(e,()->download(peer,key,title,count));
         })));
         ui.gap(10);
-        ui.root.addView(ui.button("保留电脑结果",ui.SURFACE,()->run(e,()->{
+        ui.root.addView(ui.button(edit.slot<0?"放弃这条旧改动":"保留电脑结果",ui.SURFACE,()->run(e,()->{
             db.db().execSQL(Journey.REMOVE,new Object[]{key,edit.ref,edit.field});
             post(e,()->download(peer,key,title,count));
         })));

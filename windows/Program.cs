@@ -54,6 +54,7 @@ namespace Shizhen {
     readonly WebView2 view=new WebView2();
     CoreWebView2 core;
     bool busy;
+    int albumWrites;
     Catalog catalog;
     SyncSession sharing;
     async Task FinishPhone(SyncSession source){
@@ -72,6 +73,10 @@ namespace Shizhen {
     }
     object BeginSharing(Dictionary<string,string> m,RestoreEntry[] restore=null){
       if(busy||sharing!=null&&!sharing.Stopped)throw new IOException("请先停止当前连接或导入");
+      // An asynchronous restore list can arrive while a scan or removal
+      // is queued on the database worker, before Current() reflects it.
+      if(albumWrites>0&&m["op"]!="receive"&&(restore==null||restore.Any(r=>!r.backup)))
+        throw new IOException("相册正在更新，请稍后重新选择共享范围。");
       var net=SyncSession.Networks().FirstOrDefault(p=>p.ip==m["ip"]);
       if(net==null)throw new IOException("找不到所选局域网，请重新连接 Wi-Fi。");
       Inbox box=null;
@@ -108,7 +113,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.6-r15  ·  本地智能选片";
+      Text="拾帧 0.9.6-r16  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -370,8 +375,14 @@ namespace Shizhen {
                     BeginInvoke(new Action(()=>Send(new{type="copying",n=n,total=total})));
                   }));
                   break;
+                case "begin":case "forget":case "commit":
+                  albumWrites++;
+                  try{
+                    if(data["op"]!="commit"||(sharing!=null&&sharing.SharesAlbum))EndSharing();
+                    reply=await Task.Run(()=>catalog.Request(data));
+                  }finally{albumWrites--;}
+                  break;
                 default:
-                  if(data["op"]=="begin"||data["op"]=="forget")EndSharing();
                   reply=await Task.Run(()=>catalog.Request(data));break;
               }
               Send(new{type="db",seq=seq,result=reply});

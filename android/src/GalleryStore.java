@@ -149,6 +149,7 @@ final class GalleryStore extends SQLiteOpenHelper {
     private void publish(String key,String title,Runnable check){
         transaction(()->{
             check.run();
+            if(key.startsWith("trip-"))Journey.preserveRestrictions(db(),key);
             db().execSQL(PRUNE,new String[]{key});
             db().execSQL(ADD,new String[]{key});
             db().execSQL("INSERT OR REPLACE INTO albums VALUES(?,?,?)",new Object[]{key,title,System.currentTimeMillis()});

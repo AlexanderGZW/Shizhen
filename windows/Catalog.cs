@@ -78,6 +78,9 @@ namespace Shizhen {
       // While the source is unreadable, keep the digest behind its manual
       // decisions separately. This table must never grant access to bytes.
       Exec("CREATE TABLE IF NOT EXISTS priorContent(id TEXT PRIMARY KEY REFERENCES photos ON DELETE CASCADE,digest TEXT NOT NULL)");
+      // Rows predating this table keep their original mobile identity.
+      // New imports never reuse a reference from a forgotten album.
+      Exec("CREATE TABLE IF NOT EXISTS photoGeneration(id TEXT PRIMARY KEY REFERENCES photos ON DELETE CASCADE,generation TEXT NOT NULL)");
       Exec("CREATE TABLE IF NOT EXISTS story(id TEXT PRIMARY KEY REFERENCES photos ON DELETE CASCADE,f INTEGER DEFAULT 0,fv INTEGER DEFAULT 0,p INTEGER DEFAULT 0,pv INTEGER DEFAULT 0)");
       if(Get("storyLibrary")==null)Put("storyLibrary",Guid.NewGuid().ToString("N"));
       Exec("CREATE INDEX IF NOT EXISTS ix_album ON photos(album,id)");
@@ -187,21 +190,35 @@ namespace Shizhen {
         return changed;
       }
     }
+    internal sealed class ShareEvidence {
+      internal string generation,digest;
+    }
     // RecoveryList runs asynchronously and the web album may hold a previous
     // snapshot. Reject the whole grant if any position is no longer eligible.
-    internal bool CanShare(string[] ids,RestoreEntry[] restore,ISet<string> pinGrant=null){
+    internal bool CanShare(string[] ids,RestoreEntry[] restore,ISet<string> pinGrant=null,
+                           IDictionary<string,ShareEvidence> evidence=null){
       var selected=restore==null?ids:restore.Where(r=>!r.backup).Select(r=>r.id).ToArray();
-      var digests=restore==null?null:restore.Where(r=>!r.backup).ToDictionary(r=>r.id,r=>r.digest);
+      var grants=restore==null?null:restore.Where(r=>!r.backup).ToDictionary(r=>r.id);
       lock(this){
+        // A resumed job may commit without a new "begin". Do not grant
+        // positions in a changing album, even during asynchronous pairing.
+        if(selected.Length!=0&&Current()!=null)return false;
         for(int offset=0;offset<selected.Length;offset+=512){
           int n=Math.Min(512,selected.Length-offset);
           var args=new string[n];
           Array.Copy(selected,offset,args,0,n);
-          var eligible=Query("SELECT id,token,quality FROM photos JOIN analysis USING(token) WHERE quality"+
+          var eligible=Query("SELECT id,token,quality,generation FROM photos JOIN analysis USING(token) "+
+            "LEFT JOIN photoGeneration USING(id) WHERE quality"+
             (restore==null?">0":"=2")+" AND id IN ("+String.Join(",",Enumerable.Repeat("?",n))+")",args);
           if(eligible.Count!=n)return false;
-          if(digests!=null&&eligible.Any(r=>!String.Equals(r[1],digests[r[0]],StringComparison.OrdinalIgnoreCase)))return false;
-          if(pinGrant!=null)foreach(var row in eligible)if(row[2]=="2")pinGrant.Add(row[0]);
+          foreach(var row in eligible){
+            string id=row[0];
+            if(grants!=null&&(grants[id].generation!=row[3]||
+                !String.Equals(row[1],grants[id].digest,StringComparison.OrdinalIgnoreCase)))return false;
+            bool verified=row[2]=="2";
+            if(pinGrant!=null&&verified)pinGrant.Add(id);
+            if(evidence!=null)evidence[id]=new ShareEvidence{generation=row[3],digest=verified?row[1]:null};
+          }
         }
         return true;
       }
@@ -263,6 +280,10 @@ namespace Shizhen {
         Exec("UPDATE photos SET token=? WHERE id=?",token,r.id);
       else Exec("INSERT INTO photos VALUES(?,?,?,?,?)",r.id,
         legacy?r.album:job.key,legacy?r.albumTitle:job.title,legacy?r.mark:"",token);
+      // Never copy the old authorization when a path changes ID. Only
+      // decisions are transferable, subject to the content check below.
+      if(old==null||replaced)
+        Exec("INSERT OR REPLACE INTO photoGeneration VALUES(?,hex(randomblob(16)))",r.id);
       if(legacy)return;
       if(!complete){
         if(previous!=null&&!replaced)

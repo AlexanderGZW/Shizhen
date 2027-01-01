@@ -67,7 +67,8 @@ namespace Shizhen {
     readonly string[] ids;
     readonly string[] auto;
     readonly string albumName,snapshot;
-    readonly string[] refs;
+    readonly string[] refs,cacheTags;
+    readonly string previewSalt;
     readonly int[] scene,why;
     readonly Dictionary<int,int[]> members;
     readonly Dictionary<int,string> clusters;
@@ -75,6 +76,16 @@ namespace Shizhen {
     readonly HashSet<string> pinGrant;
     static string Opaque(string value){
       using(var sha=SHA256.Create())return B64(sha.ComputeHash(Encoding.UTF8.GetBytes(value)));
+    }
+    static string TripSnapshot(string library,string album){
+      return Opaque(library+"|trip|"+album);
+    }
+    static string VersionedId(string id,string generation){
+      return generation==null?id:id+"~"+generation;
+    }
+    // SZ10 and SZ11 must agree, including for pre-upgrade offline selections.
+    static string PhotoReference(string trip,string id,string generation){
+      return Opaque(trip+"|"+VersionedId(id,generation));
     }
     readonly Action<string,string,string> signal;
     readonly IPAddress host;
@@ -93,6 +104,9 @@ namespace Shizhen {
     volatile bool disposed;
     public readonly string code;
     public bool Stopped {get{return disposed;}}
+    internal bool SharesAlbum {
+      get{return receiver==null&&home==null&&(grant==null||grant.Any(r=>!r.backup));}
+    }
     internal bool IncludesSource(string id){
       if(disposed||receiver!=null||home!=null)return false;
       return grant==null?ids.Contains(id):grant.Any(item=>!item.backup&&item.id==id);
@@ -108,29 +122,45 @@ namespace Shizhen {
           throw new IOException("请先打开一本真实相册");
         slots=Enumerable.Range(0,list.Length).ToDictionary(i=>list[i]);
         pinGrant=new HashSet<string>(StringComparer.Ordinal);
-        refs=new string[list.Length];scene=new int[list.Length];why=new int[list.Length];
-        var library=db.StoryLibrary();
-        snapshot=Opaque(library+"|trip|"+journey);
+        scene=new int[list.Length];why=new int[list.Length];
         for(int i=0;i<list.Length;i++){
           var info=labels[i].Split('/');
           if(info.Length!=3||!Int32.TryParse(info[1],out scene[i])||scene[i]<1||!Int32.TryParse(info[2],out why[i])||why[i]<0||why[i]>5)
             throw new IOException("请刷新场景分组");
           labels[i]=info[0];
-          refs[i]=Opaque(snapshot+"|"+list[i]);
         }
         members=Enumerable.Range(0,scene.Length).GroupBy(i=>scene[i]).ToDictionary(g=>g.Key,g=>g.ToArray());
-        clusters=members.ToDictionary(x=>x.Key,x=>Opaque(String.Join(",",x.Value.Select(i=>refs[i]).OrderBy(v=>v,StringComparer.Ordinal))));
       }
       if(gallery!=null){
         if(inbox!=null||backup!=null||list.Length<1||list.Length>50000||labels.Length!=list.Length||
           list.Distinct().Count()!=list.Length||labels.Any(s=>!System.Text.RegularExpressions.Regex.IsMatch(s,@"^[0-9]{14}:[0-3]:[A-Z0-9]{1,8}(:[a-f0-9]{64})?$")))
           throw new IOException("请选择 1 至 50000 张带缩略图的照片。");
         albumName=gallery.Substring(0,Math.Min(60,gallery.Length));
-        if(journey==null)snapshot=Opaque(String.Join(",",list)+"|"+String.Join(",",labels));
       }else if(grant==null&&inbox==null&&(list.Length==0||list.Length>30000||labels.Length!=list.Length||labels.Any(s=>s!="keep"&&s!="review"&&s!="reject")
         ||list.Distinct().Count()!=list.Length))throw new IOException("请选择 1 至 30000 张照片。");
-      if(inbox==null&&backup==null&&!db.CanShare(list,grant,pinGrant))
+      var evidence=gallery==null?null:new Dictionary<string,Catalog.ShareEvidence>(list.Length,StringComparer.Ordinal);
+      if(inbox==null&&backup==null&&!db.CanShare(list,grant,pinGrant,evidence))
         throw new IOException("照片核验状态已变化，请刷新相册并重新选择共享范围。");
+      if(journey!=null){
+        var library=db.StoryLibrary();
+        snapshot=TripSnapshot(library,journey);
+        refs=new string[list.Length];cacheTags=new string[list.Length];
+        previewSalt=Opaque(library+"|preview|"+Guid.NewGuid().ToString("N"));
+        // No reusable tag for a preview. Verified tags are specific to this
+        // private library and reference, never a public content fingerprint.
+        using(var mac=new HMACSHA256(Encoding.UTF8.GetBytes(library))){
+          for(int i=0;i<list.Length;i++){
+            var photo=evidence[list[i]];
+            refs[i]=PhotoReference(snapshot,list[i],photo.generation);
+            if(photo.digest!=null)
+              cacheTags[i]=B64(mac.ComputeHash(Encoding.UTF8.GetBytes("tile|"+refs[i]+"|"+photo.digest.ToLowerInvariant())));
+          }
+        }
+        clusters=members.ToDictionary(x=>x.Key,x=>Opaque(String.Join(",",x.Value.Select(i=>refs[i]).OrderBy(v=>v,StringComparer.Ordinal))));
+      }else if(gallery!=null){
+        var content=list.Select(id=>VersionedId(id,evidence[id].generation));
+        snapshot=Opaque(String.Join(",",content)+"|"+String.Join(",",labels));
+      }
       catalog=db;ids=list;auto=labels;signal=callback;
       host=IPAddress.Parse(adapter.ip);mask=adapter.mask.GetAddressBytes();
       var saved=home==null?null:home.record;
@@ -302,7 +332,8 @@ namespace Shizhen {
             string[] flags;
             if(!state.TryGetValue(ids[i],out flags))flags=new[]{"","0","0","0","0"};
             bool canPin=pinGrant.Contains(ids[i]);
-            rows.Add(new{key=refs[i],cluster=clusters[scene[i]],group=scene[i],reason=canPin?why[i]:0,
+            rows.Add(new{key=refs[i],cacheTag=canPin?cacheTags[i]:Opaque(previewSalt+"|"+refs[i]),
+              cluster=clusters[scene[i]],group=scene[i],reason=canPin?why[i]:0,
               f=flags[1],fv=flags[2],p=canPin?flags[3]:"0",pv=pinVersions[scene[i]],canPin});
           }
           Reply(tls,new{offset=n,items=rows,rev=revision});

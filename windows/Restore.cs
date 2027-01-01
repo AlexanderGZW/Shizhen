@@ -10,7 +10,7 @@ namespace Shizhen {
   // Only the local operator builds the grant. Paths and internal catalog keys
   // never cross the wire. A receipt is usable even before gallery analysis.
   sealed class RestoreEntry {
-    internal string path,id,digest,album;
+    internal string path,id,digest,album,generation;
     internal long size,version;
     internal int day;
     internal bool backup;
@@ -93,14 +93,16 @@ namespace Shizhen {
         for(int i=0;i<ids.Count;i+=batch){
           var chunk=ids.GetRange(i,Math.Min(batch,ids.Count-i)).ToArray();
           List<string[]> rows;
-          lock(this)rows=Query("SELECT p.id,p.token,p.album,s.data FROM photos p JOIN analysis a USING(token) "+
+          lock(this)rows=Query("SELECT p.id,p.token,p.album,s.data,g.generation FROM photos p JOIN analysis a USING(token) "+
+            "LEFT JOIN photoGeneration g USING(id) "+
             "JOIN sources s ON s.id=p.id WHERE a.quality=2 AND p.id IN ("+String.Join(",",Enumerable.Repeat("?",chunk.Length))+")",chunk);
           var byId=rows.ToDictionary(r=>r[0],StringComparer.Ordinal);
           foreach(string id in chunk){
             string[] r;
             if(!byId.TryGetValue(id,out r)||!RestoreEntry.Valid(r[1]))continue;
             var file=js.Deserialize<Entry>(r[3]);
-            if(file!=null)list.Add(new RestoreEntry{path=file.path,id=id,album=r[2],digest=r[1].ToLowerInvariant(),size=file.size,version=file.version,day=dates[id]});
+            if(file!=null)list.Add(new RestoreEntry{path=file.path,id=id,album=r[2],generation=r[4],
+              digest=r[1].ToLowerInvariant(),size=file.size,version=file.version,day=dates[id]});
           }
         }
       }
@@ -134,7 +136,8 @@ namespace Shizhen {
           if(a.Length<2||!int.TryParse(a[1],out n)||n<0||n>=grant.Length)return;
           var entry=grant[n];
           if(a.Length==2&&a[0]=="LIST"){
-            var items=grant.Skip(n).Take(128).Select(f=>f.Describe(f.album==null?"":Opaque(Opaque(library+"|trip|"+f.album)+"|"+f.id))).ToArray();
+            var items=grant.Skip(n).Take(128).Select(f=>f.Describe(f.album==null?"":
+              PhotoReference(TripSnapshot(library,f.album),f.id,f.generation))).ToArray();
             Reply(tls,new{offset=n,items=items});
           }else if(a.Length==2&&a[0]=="TILE"){
             var tile=entry.id==null?null:catalog.Thumb(entry.id);

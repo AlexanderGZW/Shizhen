@@ -166,6 +166,12 @@ final class Journey {
         db.execSQL("INSERT INTO remote VALUES(?,?,?,?,?,?,?,?,?,?)",new Object[]{ref,slot,group,reason,f,fv,p,pv,cluster,blocked});
         return ref;
     }
+    // Copy restrictions before a cache version change can evict the old row.
+    // Only an explicit flag from an updated computer can lift a restriction.
+    static void preserveRestrictions(SQLiteDatabase db,String key){
+        db.execSQL("UPDATE remote SET pinBlocked=1 WHERE pinBlocked IS NULL AND EXISTS("+
+            "SELECT 1 FROM photos t WHERE t.album=? AND t.ref=remote.ref AND t.pinBlocked=1)",new Object[]{key});
+    }
     static void merge(SQLiteDatabase db,String key){
         StringBuilder q=new StringBuilder();
         for(String field:"scene,reason,f,fv,p,pv,slot,cluster".split(",")){
@@ -212,9 +218,9 @@ final class Journey {
         int val=(pin?photo.pinned:photo.favorite)?0:1;
         // A tap can outlive a queued refresh. Check the exact local row and
         // scene on the gallery worker before replacing any earlier intent.
-        if(pin&&(!photo.canPin||DatabaseUtils.longForQuery(db,
-            "SELECT EXISTS(SELECT 1 FROM photos WHERE album=? AND ref=? AND id=? AND scene=? AND pinBlocked=0)",
-            new String[]{key,photo.ref,""+photo.id,""+photo.scene})==0))return false;
+        if((pin&&!photo.canPin)||DatabaseUtils.longForQuery(db,
+            "SELECT EXISTS(SELECT 1 FROM photos WHERE album=? AND ref=? AND id=? AND scene=?"+
+            (pin?" AND pinBlocked=0":"")+")",new String[]{key,photo.ref,""+photo.id,""+photo.scene})==0)return false;
         store.transaction(()->{
             if(album.linked()){
                 String[] args={key,photo.ref};

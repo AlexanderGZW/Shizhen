@@ -60,7 +60,8 @@ public final class GestureTest extends Instrumentation {
             refreshCheck();
             if(failures.length()>0)throw new AssertionError(failures.toString());
             BackupQueueCheck.run(getTargetContext());
-            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect");
+            RestoreCheck.run(getTargetContext());
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect\nPASS | Android restore directory checks, duplicate verification, interrupted publish and backup isolation");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));

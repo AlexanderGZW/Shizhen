@@ -4,6 +4,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
+import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.*;
@@ -119,12 +120,25 @@ final class RestoreFiles implements AutoCloseable {
         for(byte a:bytes)b.append(Character.forDigit((a>>4)&15,16)).append(Character.forDigit(a&15,16));
         return b.toString();
     }
-    static byte[] hash(InputStream stream,Runnable check)throws IOException{
+    static final class Fingerprint {
+        final byte[] hash;
+        final long length;
+        Fingerprint(long length,byte[] hash){this.length=length;this.hash=hash;}
+        String key(){return length+":"+hex(hash);}
+    }
+    static Fingerprint fingerprint(InputStream stream,Runnable check)throws IOException{
         if(stream==null)throw new IOException();
         try(InputStream in=stream){
+            long length=0;
             MessageDigest sha=digest();byte[] buffer=new byte[65536];int n;
-            while((n=in.read(buffer))!=-1){check.run();sha.update(buffer,0,n);}
-            return sha.digest();
+            while((n=in.read(buffer))!=-1){
+                check.run();
+                length+=n;
+                if(n==0||length>SendPhotos.MAX)throw new IOException();
+                sha.update(buffer,0,n);
+            }
+            check.run();
+            return new Fingerprint(length,sha.digest());
         }
     }
     // File length, not a UI counter, is authoritative after a process restart.
@@ -141,7 +155,7 @@ final class RestoreFiles implements AutoCloseable {
             check.run();
             if(!r.getString("status").equals("ready"))throw new Failure("电脑原片缺失、不可读或已变更");
             if(r.getLong("offset")!=offset||!r.getString("hash").equals(it.hash))throw new Failure("电脑版本不符");
-            if(offset==0||MessageDigest.isEqual(hash(new FileInputStream(file),check),Base64.getDecoder().decode(r.getString("prefix"))))break;
+            if(offset==0||MessageDigest.isEqual(fingerprint(new FileInputStream(file),check).hash,Base64.getDecoder().decode(r.getString("prefix"))))break;
             if(!file.delete())throw new Failure("缓存校验失败，请清理后重试");
             offset=0;
         }
@@ -162,7 +176,7 @@ final class RestoreFiles implements AutoCloseable {
             }
         }
         check.run();progress.report(it.size,"校验原片 SHA-256");
-        if(file.length()!=it.size||!it.hash.equals(hex(hash(new FileInputStream(file),check)))){
+        if(file.length()!=it.size||!it.hash.equals(hex(fingerprint(new FileInputStream(file),check).hash))){
             file.delete();throw new Failure("整张校验失败，未发布");
         }
         return resumed;
@@ -177,59 +191,121 @@ final class RestoreFiles implements AutoCloseable {
         final String label;
         final Set<String> names=new HashSet<>();
         final Map<Long,Deque<Uri>> existing=new HashMap<>();
-        final Set<String> verified=new HashSet<>();
+        final Deque<Uri> unknown=new ArrayDeque<>();
+        final Map<String,Deque<Uri>> indexed=new HashMap<>();
         final SharedPreferences temporary;
-        Destination(Context context,Uri tree)throws Exception{
+        static final Pattern TEMP=Pattern.compile("sz-[a-f0-9]{32}\\.part");
+        Destination(Context context,Uri tree,Runnable check)throws Exception{
             if(!AUTH.equals(tree.getAuthority()))throw new Failure("请选择系统文件中的手机存储或 SD 卡目录");
             resolver=context.getContentResolver();
             temporary=context.getSharedPreferences("restoreTemp",Context.MODE_PRIVATE);
             String parentId=DocumentsContract.getTreeDocumentId(tree);
             Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,parentId);
-            Uri target=null;
-            if(reserved(context,tree))target=parent;
-            else{
-                try(Cursor c=children(parent)){
-                    while(c.moveToNext())if(DIR.equals(c.getString(1))&&Document.MIME_TYPE_DIR.equals(c.getString(2))){
-                        target=DocumentsContract.buildDocumentUriUsingTree(tree,c.getString(0));break;
-                    }
-                }
-                if(target==null)target=DocumentsContract.createDocument(resolver,parent,Document.MIME_TYPE_DIR,DIR);
-            }
-            if(target==null)throw new Failure("无法创建恢复目录");
-            folder=target;label=DocumentsContract.getDocumentId(folder);
+            folder=reserved(context,tree)?parent:findOrCreate(parent,check);
+            if(folder==null)throw new Failure("无法创建恢复目录");
+            label=DocumentsContract.getDocumentId(folder);
             String backup=BackupJob.prefs(context).getString("tree","");
             if(!backup.isEmpty()&&label.equalsIgnoreCase(DocumentsContract.getTreeDocumentId(Uri.parse(backup))))
                 throw new Failure("目标是自动备份来源，请换一个目录");
+            Map<String,Uri> leftovers=new HashMap<>();
+            list(folder,check,(doc,name,directory,size)->{
+                String lower=name.toLowerCase(Locale.ROOT);
+                names.add(lower);
+                if(directory)return;
+                if(TEMP.matcher(name).matches()&&temporary.contains(name))leftovers.put(name,doc);
+                int dot=lower.lastIndexOf('.');
+                if(lower.startsWith(".")||dot<=0||!SendPhotos.ext.contains(lower.substring(dot+1)))return;
+                if(size<=0)unknown.add(doc);
+                else if(size<=SendPhotos.MAX)existing.computeIfAbsent(size,k->new ArrayDeque<>()).add(doc);
+            });
             if(!context.getSharedPreferences("restoreDirs",Context.MODE_PRIVATE).edit().putBoolean(label,true).commit())throw new IOException();
-            try(Cursor c=children(folder)){
-                while(c.moveToNext()){
-                    String name=c.getString(1);Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,c.getString(0));
-                    if(name==null)continue;
-                    if(name.matches("sz-[a-f0-9]{32}\\.part")&&label.equals(temporary.getString(name,""))){
-                        if(DocumentsContract.deleteDocument(resolver,doc))temporary.edit().remove(name).apply();
-                        continue;
-                    }
-                    names.add(name.toLowerCase(Locale.ROOT));
-                    if(!Document.MIME_TYPE_DIR.equals(c.getString(2)))existing.computeIfAbsent(c.getLong(3),k->new ArrayDeque<>()).add(doc);
-                }
-            }
+            for(Map.Entry<String,Uri> entry:leftovers.entrySet())
+                cleanPartial(context,entry.getKey(),entry.getValue(),check);
         }
-        Cursor children(Uri dir)throws IOException{
+        Uri findOrCreate(Uri parent,Runnable check)throws Exception{
+            Uri[] found={null};
+            list(parent,check,(doc,name,directory,size)->{
+                if(!DIR.equals(name))return;
+                if(!directory||found[0]!=null)throw new Failure("恢复目录名称冲突，请换一个目录");
+                found[0]=doc;
+            });
+            return found[0]!=null?found[0]:DocumentsContract.createDocument(resolver,parent,Document.MIME_TYPE_DIR,DIR);
+        }
+        interface Visitor {void visit(Uri doc,String name,boolean directory,long size)throws Failure;}
+        Failure incomplete(){return new Failure("目录信息不完整，已保留恢复进度。请稍后重试");}
+        void ready(Cursor c)throws Failure{
+            if(c==null)throw incomplete();
+            Bundle extras=c.getExtras();
+            if(extras!=null&&(extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)
+                    ||extras.get(DocumentsContract.EXTRA_ERROR)!=null))throw incomplete();
+        }
+        // Never create a second folder or clean old parts using a partial snapshot.
+        void list(Uri dir,Runnable check,Visitor visitor)throws Failure{
+            check.run();
             Uri listing=DocumentsContract.buildChildDocumentsUriUsingTree(dir,DocumentsContract.getDocumentId(dir));
-            Cursor c=resolver.query(listing,new String[]{Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE},null,null,null);
-            if(c==null)throw new IOException();
-            return c;
+            String[] columns={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE};
+            try(Cursor c=resolver.query(listing,columns,null,null,null)){
+                ready(c);
+                int expected=c.getCount(),read=0;
+                while(c.moveToNext()){
+                    check.run();
+                    read++;
+                    String id=c.getString(0),name=c.getString(1),mime=c.getString(2);
+                    if(id==null||id.isEmpty()||name==null||name.isEmpty()||mime==null||mime.isEmpty())throw incomplete();
+                    visitor.visit(DocumentsContract.buildDocumentUriUsingTree(dir,id),name,
+                        Document.MIME_TYPE_DIR.equals(mime),c.isNull(3)?-1:c.getLong(3));
+                }
+                if(read!=expected||read!=c.getCount())throw incomplete();
+                ready(c);
+            }
+            check.run();
+        }
+        // Process death can leave a visible part. A filename alone is not proof
+        // of ownership, and external storage document IDs can be reused.
+        void cleanPartial(Context context,String name,Uri doc,Runnable check){
+            String record=temporary.getString(name,"");
+            if(record.length()<66||!record.substring(64).equals(":"+DocumentsContract.getDocumentId(doc)))return;
+            String hash=record.substring(0,64);
+            if(!HASH.matcher(hash).matches())return;
+            File spool=new File(context.getFilesDir(),"restore93/"+hash+".part");
+            if(!spool.isFile()||spool.length()>SendPhotos.MAX)return;
+            try{
+                check.run();
+                try(InputStream part=resolver.openInputStream(doc);
+                    DataInputStream original=new DataInputStream(new FileInputStream(spool))){
+                    if(part==null)return;
+                    byte[] a=new byte[65536],b=new byte[a.length];int n;
+                    while((n=part.read(a))!=-1){
+                        check.run();
+                        if(n==0)return;
+                        original.readFully(b,0,n);
+                        for(int i=0;i<n;i++)if(a[i]!=b[i])return;
+                    }
+                }
+                check.run();
+                if(DocumentsContract.deleteDocument(resolver,doc))temporary.edit().remove(name).apply();
+            }catch(IOException ignored){} // Keep unverified leftovers.
         }
         boolean contains(Item item,Runnable check)throws IOException{
             String key=item.size+":"+item.hash;
-            if(verified.contains(key))return true;
-            Deque<Uri> candidates=existing.get(item.size);
+            return matches(indexed.get(key),key,item.size,check)||matches(existing.get(item.size),key,item.size,check)
+                ||matches(unknown,key,-1,check);
+        }
+        void remember(String key,Uri doc){
+            indexed.computeIfAbsent(key,k->new ArrayDeque<>()).add(doc);
+        }
+        // A previous scan only narrows the search. Reopen the exact document
+        // before skipping a download and discarding its private checkpoint.
+        boolean matches(Deque<Uri> candidates,String key,long expected,Runnable check)throws IOException{
             while(candidates!=null&&!candidates.isEmpty()){
                 check.run();
-                String sha=hex(hash(resolver.openInputStream(candidates.peek()),check));
+                Uri doc=candidates.peek();
+                Fingerprint snapshot=fingerprint(resolver.openInputStream(doc),check);
+                if(expected>0&&snapshot.length!=expected)throw new IOException();
+                String actual=snapshot.key();
                 candidates.remove();
-                verified.add(item.size+":"+sha);
-                if(sha.equals(item.hash))return true;
+                remember(actual,doc);
+                if(actual.equals(key))return true;
             }
             return false;
         }
@@ -243,27 +319,29 @@ final class RestoreFiles implements AutoCloseable {
         String publish(Item it,File file,Runnable check)throws Exception{
             String temp="sz-"+UUID.randomUUID().toString().replace("-","")+".part";
             String name=available(it.name);
-            if(!temporary.edit().putString(temp,label).commit())throw new IOException();
+            check.run();
             Uri doc=DocumentsContract.createDocument(resolver,folder,"application/octet-stream",temp);
             if(doc==null)throw new Failure("无法创建目标，请检查存储和写入权限");
             try{
+                if(!temporary.edit().putString(temp,it.hash+":"+DocumentsContract.getDocumentId(doc)).commit())throw new IOException();
                 try(InputStream in=new FileInputStream(file);OutputStream out=resolver.openOutputStream(doc,"w")){
                     if(out==null)throw new IOException();
                     byte[] buf=new byte[65536];int n;
                     while((n=in.read(buf))!=-1){check.run();out.write(buf,0,n);}
                     out.flush();
                 }
-                if(!it.hash.equals(hex(hash(resolver.openInputStream(doc),check))))throw new Failure("目标回读校验失败，未发布");
+                String key=it.size+":"+it.hash;
+                if(!key.equals(fingerprint(resolver.openInputStream(doc),check).key()))throw new Failure("目标回读校验失败，未发布");
                 check.run();
                 Uri result=DocumentsContract.renameDocument(resolver,doc,name);
                 if(result==null)throw new Failure("目标无法重命名，已保留续传进度");
                 doc=null;
                 temporary.edit().remove(temp).apply();
-                if(!it.hash.equals(hex(hash(resolver.openInputStream(result),()->{}))))throw new Failure("成品核对异常，请检查存储");
+                if(!key.equals(fingerprint(resolver.openInputStream(result),()->{}).key()))throw new Failure("成品核对异常，请检查存储");
                 String filename=DocumentsContract.getDocumentId(result);
                 filename=filename.substring(filename.lastIndexOf('/')+1);
                 names.add(filename.toLowerCase(Locale.ROOT));
-                verified.add(it.size+":"+it.hash);
+                remember(key,result);
                 return filename;
             }finally{
                 if(doc!=null)try{

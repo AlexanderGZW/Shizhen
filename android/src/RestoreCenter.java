@@ -261,7 +261,7 @@ final class RestoreCenter {
                 for(Item it:batch){check();files.save(it,"pending","等待恢复");it.result="待恢复";}
                 files.db.setTransactionSuccessful();
             }finally{files.db.endTransaction();}
-            Destination dest=new Destination(ui,tree);
+            Destination dest=new Destination(ui,tree,this::check);
             check();if(connect().getInt("count")!=items.size())throw new IOException();
             for(int i=0;i<batch.size();i++){
                 check();final int index=i+1;

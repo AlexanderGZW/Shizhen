@@ -40,6 +40,7 @@ public final class GestureTest extends Instrumentation {
             }
             DirectoryCheck.verify(getTargetContext());
             DirectoryCheck.gallery(getTargetContext());
+            JourneyCheck.run(getTargetContext());
             ui=(Review)startActivitySync(new Intent().setClassName(getTargetContext(),Review.class.getName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             ReviewCheck.run(this);
@@ -58,10 +59,11 @@ public final class GestureTest extends Instrumentation {
             detailCheck();
             editCheck();
             refreshCheck();
+            JourneyCheck.detail(this);
             if(failures.length()>0)throw new AssertionError(failures.toString());
             BackupQueueCheck.run(getTargetContext());
             RestoreCheck.run(getTargetContext());
-            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect\nPASS | Android restore directory checks, duplicate verification, interrupted publish and backup isolation");
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect\nPASS | Android restore directory checks, duplicate verification, interrupted publish and backup isolation\nPASS | Android travel pins, preview UI, offline conflicts, independent favorites, downgrade and reconnect");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));

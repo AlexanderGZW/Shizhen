@@ -72,6 +72,7 @@ namespace Shizhen {
     readonly Dictionary<int,int[]> members;
     readonly Dictionary<int,string> clusters;
     readonly Dictionary<string,int> slots;
+    readonly HashSet<string> pinGrant;
     static string Opaque(string value){
       using(var sha=SHA256.Create())return B64(sha.ComputeHash(Encoding.UTF8.GetBytes(value)));
     }
@@ -106,6 +107,7 @@ namespace Shizhen {
         if(gallery==null||String.IsNullOrEmpty(journey)||journey=="*"||list.Length>50000||list.Length!=labels.Length)
           throw new IOException("请先打开一本真实相册");
         slots=Enumerable.Range(0,list.Length).ToDictionary(i=>list[i]);
+        pinGrant=new HashSet<string>(StringComparer.Ordinal);
         refs=new string[list.Length];scene=new int[list.Length];why=new int[list.Length];
         var library=db.StoryLibrary();
         snapshot=Opaque(library+"|trip|"+journey);
@@ -127,7 +129,7 @@ namespace Shizhen {
         if(journey==null)snapshot=Opaque(String.Join(",",list)+"|"+String.Join(",",labels));
       }else if(grant==null&&inbox==null&&(list.Length==0||list.Length>30000||labels.Length!=list.Length||labels.Any(s=>s!="keep"&&s!="review"&&s!="reject")
         ||list.Distinct().Count()!=list.Length))throw new IOException("请选择 1 至 30000 张照片。");
-      if(inbox==null&&backup==null&&!db.CanShare(list,grant))
+      if(inbox==null&&backup==null&&!db.CanShare(list,grant,pinGrant))
         throw new IOException("照片核验状态已变化，请刷新相册并重新选择共享范围。");
       catalog=db;ids=list;auto=labels;signal=callback;
       host=IPAddress.Parse(adapter.ip);mask=adapter.mask.GetAddressBytes();
@@ -263,7 +265,8 @@ namespace Shizhen {
             if(since<clock)foreach(var row in catalog.StoryChanges(since)){
               int slot;
               if(!slots.TryGetValue(row[0],out slot))continue;
-              changes.Add(new{slot=slot,f=row[1],fv=row[2],p=row[3],pv=row[4]});
+              bool canPin=pinGrant.Contains(row[0]);
+              changes.Add(new{slot=slot,f=row[1],fv=row[2],p=canPin?row[3]:"0",pv=row[4],canPin,reason=canPin?why[slot]:0});
               if(changes.Count>512)break;
             }
           }
@@ -277,10 +280,15 @@ namespace Shizhen {
           Catalog.Change result;
           lock(gate){
             if(disposed||Expired())return;
-            result=catalog.StoryEdit(ids[n],a[2],a[4],rev,group);
+            lock(catalog){
+              result=catalog.StoryEdit(ids[n],a[2],a[4],rev,group,pinGrant);
+              // A late invalidation can race the normal session shutdown.
+              // Never advertise that capability again on this grant.
+              if(result.blocked)pinGrant.Remove(ids[n]);
+            }
             if(result.ok)signal("story",ids[n],new JavaScriptSerializer{MaxJsonLength=int.MaxValue}.Serialize(result));
           }
-          Reply(tls,new{ok=result.ok,rev=result.rev,selected=result.selected.Length==0?-1:slots[result.selected]});continue;
+          Reply(tls,new{ok=result.ok,rev=result.rev,selected=result.selected.Length==0?-1:slots[result.selected],blocked=result.blocked});continue;
         }
         if(a.Length!=2)return;
         if(refs!=null&&a[0]=="MOMENTS"){
@@ -290,10 +298,12 @@ namespace Shizhen {
           }
           if(state==null)return;
           var rows=new List<object>();
-          for(int i=n;i<Math.Min(n+256,ids.Length);i++){
+          lock(catalog)for(int i=n;i<Math.Min(n+256,ids.Length);i++){
             string[] flags;
             if(!state.TryGetValue(ids[i],out flags))flags=new[]{"","0","0","0","0"};
-            rows.Add(new{key=refs[i],cluster=clusters[scene[i]],group=scene[i],reason=why[i],f=flags[1],fv=flags[2],p=flags[3],pv=pinVersions[scene[i]]});
+            bool canPin=pinGrant.Contains(ids[i]);
+            rows.Add(new{key=refs[i],cluster=clusters[scene[i]],group=scene[i],reason=canPin?why[i]:0,
+              f=flags[1],fv=flags[2],p=canPin?flags[3]:"0",pv=pinVersions[scene[i]],canPin});
           }
           Reply(tls,new{offset=n,items=rows,rev=revision});
         }else if(a[0]=="DATES"){

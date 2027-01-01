@@ -14,14 +14,14 @@ import static app.shizhen.lan.GalleryStore.*;
 final class Journey {
     static final String[] REASONS={"未选为代表照","手动入选优先","补充不同构图","优先覆盖不同日期","连拍优选","场景代表照","时段代表照"};
     static final String EDITS="CREATE TABLE edits(album TEXT,ref TEXT,field TEXT,expected INTEGER,val INTEGER,cluster TEXT,PRIMARY KEY(album,ref,field))";
-    static final String REMOTE="CREATE TEMP TABLE remote(ref TEXT PRIMARY KEY,slot INTEGER UNIQUE,scene INTEGER,reason INTEGER,f INTEGER,fv INTEGER,p INTEGER,pv INTEGER,cluster TEXT)";
+    static final String REMOTE="CREATE TEMP TABLE remote(ref TEXT PRIMARY KEY,slot INTEGER UNIQUE,scene INTEGER,reason INTEGER,f INTEGER,fv INTEGER,p INTEGER,pv INTEGER,cluster TEXT,pinBlocked INTEGER)";
     static final String GROUPS="CREATE TEMP TABLE groups92(scene INTEGER PRIMARY KEY,n INTEGER,pinned INTEGER,hero INTEGER)";
-    static final String COUNT="INSERT INTO groups92 SELECT scene,count(*),max(p),coalesce(max(CASE WHEN p=1 THEN id END),max(CASE WHEN reason>0 THEN id END),min(id)) FROM photos WHERE album=? GROUP BY scene";
-    static final String APPLY="UPDATE photos SET members=(SELECT n FROM groups92 WHERE scene=photos.scene),cover=(id=(SELECT hero FROM groups92 WHERE scene=photos.scene)),chosen=(CASE WHEN (SELECT pinned FROM groups92 WHERE scene=photos.scene)=1 THEN p ELSE reason>0 END) WHERE album=?";
+    static final String COUNT="INSERT INTO groups92 SELECT scene,count(*),max(p=1 AND pinBlocked=0),coalesce(max(CASE WHEN p=1 AND pinBlocked=0 THEN id END),max(CASE WHEN reason>0 AND pinBlocked=0 THEN id END),min(CASE WHEN pinBlocked=0 THEN id END),min(id)) FROM photos WHERE album=? GROUP BY scene";
+    static final String APPLY="UPDATE photos SET members=(SELECT n FROM groups92 WHERE scene=photos.scene),cover=(id=(SELECT hero FROM groups92 WHERE scene=photos.scene)),chosen=(CASE WHEN pinBlocked=1 THEN 0 WHEN (SELECT pinned FROM groups92 WHERE scene=photos.scene)=1 THEN p ELSE reason>0 END) WHERE album=?";
     static final String QUEUE="INSERT OR REPLACE INTO edits VALUES(?,?,?,?,?,?)";
     static final String REMOVE="DELETE FROM edits WHERE album=? AND ref=? AND field=?";
-    static final String PENDING="SELECT e.ref,e.field,e.expected,e.val,e.cluster,t.slot,t.scene,t.fv,t.pv,t.cluster,t.stamp FROM edits e LEFT JOIN photos t ON t.album=e.album AND t.ref=e.ref WHERE e.album=? ORDER BY e.rowid";
-    static final String COLUMNS="scene,reason,f,fv,p,pv,slot,chosen,cover,members";
+    static final String PENDING="SELECT e.ref,e.field,e.expected,e.val,e.cluster,t.slot,t.scene,t.fv,t.pv,t.cluster,t.stamp,t.pinBlocked FROM edits e LEFT JOIN photos t ON t.album=e.album AND t.ref=e.ref WHERE e.album=? ORDER BY e.rowid";
+    static final String COLUMNS="scene,reason,f,fv,p,pv,slot,chosen,cover,members,pinBlocked";
     static void install(SQLiteDatabase db){
         for(String name:COLUMNS.split(","))db.execSQL("ALTER TABLE photos ADD COLUMN "+name+" INTEGER NOT NULL DEFAULT 0");
         db.execSQL("ALTER TABLE photos ADD COLUMN cluster TEXT NOT NULL DEFAULT ''");
@@ -108,6 +108,12 @@ final class Journey {
         }
         return chosen;
     }
+    private static Integer pinRestriction(JSONObject row)throws Exception{
+        if(!row.has("canPin"))return null;
+        Object value=row.get("canPin");
+        if(!(value instanceof Boolean))throw new IOException();
+        return (Boolean)value?0:1;
+    }
     static boolean changes(GalleryStore store,String key,JSONArray items)throws Exception{
         SQLiteDatabase db=store.db();boolean changed=false;
         HashSet<Integer> touched=new HashSet<>();
@@ -117,10 +123,16 @@ final class Journey {
                 JSONObject item=items.getJSONObject(i);
                 int slot=item.getInt("slot"),f=item.getInt("f"),p=item.getInt("p");
                 long fv=item.getLong("fv"),pv=item.getLong("pv");
-                if(f<0||f>1||p<0||p>1||slot<0)throw new IOException();
-                try(Cursor c=db.rawQuery("SELECT id,scene,fv,pv FROM photos WHERE album=? AND slot=?",new String[]{key,""+slot})){
+                if(f<0||f>1||p<0||p>1||slot<0||fv<0||pv<0)throw new IOException();
+                Integer blocked=pinRestriction(item);
+                try(Cursor c=db.rawQuery("SELECT id,scene,fv,pv,pinBlocked FROM photos WHERE album=? AND slot=?",new String[]{key,""+slot})){
                     if(!c.moveToFirst())throw new IOException();
                     long id=c.getLong(0);
+                    // Only a new full snapshot may lift a restriction.
+                    if(blocked!=null&&blocked==1&&c.getInt(4)==0){
+                        db.execSQL("UPDATE photos SET pinBlocked=1 WHERE id=?",new Object[]{id});
+                        touched.add(c.getInt(1));changed=true;
+                    }
                     if(fv>c.getLong(2)){
                         db.execSQL("UPDATE photos SET f=?,fv=? WHERE id=?",new Object[]{f,fv,id});
                         changed=true;
@@ -148,7 +160,10 @@ final class Journey {
         long fv=row.getLong("fv"),pv=row.getLong("pv");
         if(!ref.matches("[\\w-]{43}")||!cluster.matches("[\\w-]{43}")||group<1||group>1000000||
            reason<0||reason>5||f<0||f>1||p<0||p>1||fv<0||pv<0)throw new IOException();
-        db.execSQL("INSERT INTO remote VALUES(?,?,?,?,?,?,?,?,?)",new Object[]{ref,slot,group,reason,f,fv,p,pv,cluster});
+        // Older SZ10 peers omit this field. Missing metadata must not undo a
+        // restriction already learned for this copy from an updated peer.
+        Integer blocked=pinRestriction(row);
+        db.execSQL("INSERT INTO remote VALUES(?,?,?,?,?,?,?,?,?,?)",new Object[]{ref,slot,group,reason,f,fv,p,pv,cluster,blocked});
         return ref;
     }
     static void merge(SQLiteDatabase db,String key){
@@ -157,9 +172,15 @@ final class Journey {
             if(q.length()>0)q.append(',');
             q.append(field).append("=(SELECT ").append(field).append(" FROM remote WHERE remote.ref=photos.ref)");
         }
+        q.append(",pinBlocked=coalesce((SELECT pinBlocked FROM remote WHERE remote.ref=photos.ref),pinBlocked)");
         db.execSQL("UPDATE photos SET "+q+" WHERE album=?",new Object[]{key});
-        // Overlay unsent intent. Never drop it on refresh, cancellation, or a lost reply.
-        for(Edit edit:pending(db,key))if(edit.slot>=0)apply(db,key,edit.ref,edit.field,edit.val,edit.scene);
+        // Keep conflicts queued. Applying an edit to the wrong group, even
+        // temporarily, would hide the PC's actual choice while offline.
+        for(Edit edit:pending(db,key)){
+            if(edit.slot<0||edit.regrouped()||edit.blocked)continue;
+            if(edit.field.equals("P")&&edit.current!=edit.expected)continue;
+            apply(db,key,edit.ref,edit.field,edit.val,edit.scene);
+        }
         layout(db,key,0);
         db.execSQL("DROP TABLE remote");
     }
@@ -167,10 +188,12 @@ final class Journey {
         String ref,field,cluster,currentCluster,stamp;
         int val,slot,scene,other=-1;
         long expected,current;
+        boolean blocked;
         Edit(Cursor c){
             ref=c.getString(0);field=c.getString(1);expected=c.getLong(2);val=c.getInt(3);cluster=c.getString(4);
             slot=c.isNull(5)?-1:c.getInt(5);scene=c.getInt(6);current=c.getLong(field.equals("F")?7:8);
             currentCluster=c.getString(9);stamp=c.getString(10);
+            blocked=field.equals("P")&&c.getInt(11)!=0;
         }
         boolean regrouped(){return field.equals("P")&&!cluster.equals(currentCluster);}
     }
@@ -183,10 +206,15 @@ final class Journey {
         if(field.equals("F"))db.execSQL("UPDATE photos SET f=? WHERE album=? AND ref=?",new Object[]{val,key,ref});
         else db.execSQL("UPDATE photos SET p=CASE WHEN ref=? THEN ? ELSE 0 END WHERE album=? AND scene=?",new Object[]{ref,val,key,scene});
     }
-    static void edit(GalleryStore store,Album album,Photo photo,boolean pin){
+    static boolean edit(GalleryStore store,Album album,Photo photo,boolean pin){
         SQLiteDatabase db=store.db();
         String key=album.key,field=pin?"P":"F";
         int val=(pin?photo.pinned:photo.favorite)?0:1;
+        // A tap can outlive a queued refresh. Check the exact local row and
+        // scene on the gallery worker before replacing any earlier intent.
+        if(pin&&(!photo.canPin||DatabaseUtils.longForQuery(db,
+            "SELECT EXISTS(SELECT 1 FROM photos WHERE album=? AND ref=? AND id=? AND scene=? AND pinBlocked=0)",
+            new String[]{key,photo.ref,""+photo.id,""+photo.scene})==0))return false;
         store.transaction(()->{
             if(album.linked()){
                 String[] args={key,photo.ref};
@@ -198,6 +226,7 @@ final class Journey {
             apply(db,key,photo.ref,field,val,photo.scene);
             if(pin)layout(db,key,photo.scene);
         });
+        return true;
     }
     static void accept(GalleryStore store,String key,Edit edit,long rev){
         store.transaction(()->{
@@ -207,14 +236,35 @@ final class Journey {
             db.execSQL(REMOVE,new Object[]{key,edit.ref,edit.field});
         });
     }
-    static Edit send(GalleryStore store,Link link,String key,Runnable check)throws Exception{
+    interface Exchange {String call(String message)throws IOException;}
+    static Edit send(GalleryStore store,Exchange link,String key,Runnable check)throws Exception{
+        Edit conflict=null;
         for(Edit edit:pending(store.db(),key)){
             check.run();
-            if(edit.slot<0||edit.regrouped())return edit;
+            // A disputed representative must not block unrelated favorites.
+            if(conflict!=null&&edit.field.equals("P"))continue;
+            if(edit.slot<0||edit.regrouped()||edit.blocked){
+                if(conflict==null)conflict=edit;
+                continue;
+            }
             JSONObject answer=new JSONObject(link.call("EDIT "+edit.slot+" "+edit.field+" "+edit.expected+" "+edit.val));
-            if(!answer.getBoolean("ok")){edit.current=answer.getLong("rev");edit.other=answer.getInt("selected");return edit;}
-            accept(store,key,edit,answer.getLong("rev"));
+            long rev=answer.getLong("rev");
+            if(rev<0)throw new IOException();
+            if(!answer.getBoolean("ok")){
+                edit.current=rev;edit.other=answer.getInt("selected");
+                if(edit.field.equals("P")&&answer.optBoolean("blocked")){
+                    edit.blocked=true;
+                    store.transaction(()->{
+                        SQLiteDatabase db=store.db();
+                        db.execSQL("UPDATE photos SET pinBlocked=1 WHERE album=? AND ref=?",new Object[]{key,edit.ref});
+                        db.execSQL("UPDATE photos SET p=(slot=? AND pinBlocked=0),pv=? WHERE album=? AND scene=?",
+                            new Object[]{edit.other,rev,key,edit.scene});
+                        layout(db,key,edit.scene);
+                    });
+                }
+                if(conflict==null)conflict=edit;
+            }else accept(store,key,edit,rev);
         }
-        return null;
+        return conflict;
     }
 }

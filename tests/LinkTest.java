@@ -47,6 +47,40 @@ public class LinkTest{
     try{invalid.connect();}catch(IOException e){denied=true;}finally{invalid.close();}
     verify(denied);
   }
+  static void protectedTrip(Link trip,Scanner input)throws Exception{
+    long rev=Long.parseLong(input.nextLine());
+    String rows=trip.call("MOMENTS 0");
+    // Use exactly the legacy edit command, without relying on new UI checks.
+    for(int slot:new int[]{1,2})for(int val:new int[]{1,0}){
+      String answer=trip.call("EDIT "+slot+" P "+rev+" "+val);
+      if(answer.contains("\"ok\":true")){
+        System.out.println("accepted restricted EDIT "+slot+" P "+val);
+        return;
+      }
+      verify(answer.contains("\"ok\":false")&&answer.contains("\"blocked\":true")
+        &&answer.contains("\"rev\":"+rev)&&answer.contains("\"selected\":0"));
+    }
+    String[] initial=rows.split("\\},\\{");
+    verify(initial.length==4&&initial[0].contains("\"canPin\":true")&&initial[0].contains("\"p\":\"1\""));
+    for(int i:new int[]{1,2})verify(initial[i].contains("\"canPin\":false")&&initial[i].contains("\"p\":\"0\"")
+      &&initial[i].contains("\"reason\":0"));
+    verify(initial[3].contains("\"canPin\":true")&&initial[3].contains("\"reason\":0"));
+    verify(!rows.contains("abc123")&&!rows.contains("partial15")&&!rows.contains("preview15"));
+    verify(trip.call("CHANGES "+rev).contains("\"items\":[]"));
+    System.out.println("blocked");
+    verify(input.nextLine().equals("suspended"));
+    verify(trip.call("EDIT 3 P 0 1").contains("\"blocked\":true"));
+    for(int i:new int[]{1,2})verify(trip.call("EDIT "+i+" F 0 1").contains("\"ok\":true"));
+    trip.disconnect();
+    trip.connect();
+    String delta=trip.call("CHANGES "+rev);
+    verify(delta.contains("\"slot\":1")&&delta.contains("\"slot\":2")&&!delta.contains("\"p\":\"1\"")
+      &&delta.contains("\"canPin\":false")&&!delta.contains("\"canPin\":true"));
+    String[] again=trip.call("MOMENTS 0").split("\\},\\{");
+    verify(again.length==4&&again[0].contains("\"p\":\"1\"")&&again[2].contains("\"f\":\"1\"")&&again[2].contains("\"p\":\"0\""));
+    verify(again[3].contains("\"canPin\":false"));
+    trip.call("CLOSE");trip.close();System.out.println("protected");
+  }
   public static void main(String[] args)throws Exception{
     Scanner input=new Scanner(System.in);
     String code=input.nextLine();String[] fields=code.split("\\|");
@@ -87,7 +121,9 @@ public class LinkTest{
     if(code.startsWith("SZ10|")){
       deny(code.replace("SZ10|","SZ9|"));
       Link trip=new Link(code);
-      verify(trip.connect().contains("\"protocol\":10"));
+      String hello=trip.connect();
+      verify(hello.contains("\"protocol\":10"));
+      if(hello.contains("\"count\":4")){protectedTrip(trip,input);return;}
       String rows=trip.call("MOMENTS 0");
       verify(rows.contains("\"reason\":5")&&rows.contains("\"group\":2")&&!rows.contains("abc123")&&!rows.contains("privatePhoto"));
       verify(trip.call("EDIT 0 F 0 1").contains("\"ok\":true"));

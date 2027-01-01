@@ -36,9 +36,10 @@ final class GalleryStore extends SQLiteOpenHelper {
         final long id;
         final String ref,stamp,ext;
         final int kind,scene,reason,members;
-        final boolean favorite,pinned,pick;
+        final boolean favorite,pinned,pick,canPin;
         Photo(Cursor c){id=c.getLong(0);ref=c.getString(1);stamp=c.getString(2);kind=c.getInt(3);ext=c.getString(4);
-            scene=c.getInt(5);reason=c.getInt(6);favorite=c.getInt(7)!=0;pinned=c.getInt(8)!=0;
+            scene=c.getInt(5);reason=c.getInt(6);favorite=c.getInt(7)!=0;
+            canPin=c.getInt(11)==0;pinned=canPin&&c.getInt(8)!=0;
             pick=c.getInt(9)!=0;members=c.getInt(10);}
     }
     static final class Day {
@@ -47,7 +48,7 @@ final class GalleryStore extends SQLiteOpenHelper {
         int line;
         Day(String d,int f,int s){date=d;first=f;size=s;}
     }
-    GalleryStore(Context context){super(context.getApplicationContext(),"gallery09.sqlite",null,2);}
+    GalleryStore(Context context){super(context.getApplicationContext(),"gallery09.sqlite",null,3);}
     public void onConfigure(SQLiteDatabase db){
         db.setForeignKeyConstraintsEnabled(true);
         if(db.getVersion()==0)db.execSQL("PRAGMA auto_vacuum=FULL");
@@ -60,7 +61,10 @@ final class GalleryStore extends SQLiteOpenHelper {
         db.execSQL("INSERT INTO budget VALUES(0)");
         db.execSQL(PLUS);db.execSQL(MINUS);Journey.install(db);
     }
-    public void onUpgrade(SQLiteDatabase db,int old,int next){if(old==1)Journey.install(db);}
+    public void onUpgrade(SQLiteDatabase db,int old,int next){
+        if(old==1)Journey.install(db);
+        else if(old==2)db.execSQL("ALTER TABLE photos ADD COLUMN pinBlocked INTEGER NOT NULL DEFAULT 0");
+    }
     SQLiteDatabase db(){return getWritableDatabase();}
     void transaction(Runnable r){
         SQLiteDatabase d=db();d.beginTransaction();
@@ -90,7 +94,7 @@ final class GalleryStore extends SQLiteOpenHelper {
     }
     ArrayList<Photo> page(String key,int offset,int view,boolean cachedOnly){
         ArrayList<Photo> list=new ArrayList<>();
-        try(Cursor c=db().rawQuery(FETCH.replace("ext FROM","ext,scene,reason,f,p,chosen,members FROM").replace(" ORDER BY",filter(view,cachedOnly)+" ORDER BY"),new String[]{key,""+offset})){
+        try(Cursor c=db().rawQuery(FETCH.replace("ext FROM","ext,scene,reason,f,p,chosen,members,pinBlocked FROM").replace(" ORDER BY",filter(view,cachedOnly)+" ORDER BY"),new String[]{key,""+offset})){
             while(c.moveToNext())list.add(new Photo(c));
         }
         return list;

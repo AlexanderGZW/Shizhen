@@ -22,6 +22,55 @@ namespace Shizhen {
       catch(Exception e){Console.Error.WriteLine(e);return 1;}
       finally{Console.InputEncoding=encoding;}
     }
+    static void TripRecord(string root,string id,string hash,bool preview=false,bool miss=false){
+      catalog.Register(new[]{new Entry{id=id,path=Path.Combine(root,id+".jpg")}});
+      Op("begin","job","{\"key\":\"42\",\"title\":\"test\",\"recheck\":true}","ids",id);
+      var row=new Catalog.Record{id=id,hash=hash,preview=preview,miss=miss,meta="{}",thumb="YWJj"};
+      Op("commit","key","42","elapsed","1","batch",new JavaScriptSerializer().Serialize(new[]{row}));
+      Op("finish");
+    }
+    static void CheckTripEligibility(string[] args,string root){
+      var ids=new[]{"abc123","partial15","preview15","changed15"};
+      var group=ids.Take(3).ToArray();
+      TripRecord(root,ids[1],new string('b',64),miss:true);
+      // Simulate a previously pinned original downgraded to preview after a
+      // recheck. Its old decision is retained for the next complete scan.
+      TripRecord(root,ids[2],new string('c',64));
+      Check(catalog.StoryEdit(ids[2],"P","1",0,new[]{ids[2]}).ok,"setup preview pin");
+      Check(catalog.SuspendVerified(ids[2],new string('c',64)),"suspend preview source");
+      TripRecord(root,ids[2],null,preview:true);
+      TripRecord(root,ids[3],new string('d',64));
+      long version=catalog.StoryRevision();
+      int signals=0;
+      var labels=new[]{"20240301123500:1:JPG/1/5","20240301123501:1:JPG/1/3",
+                       "20240301123502:1:JPG/1/4","20240301123503:1:JPG/2/0"};
+      using(var trip=new SyncSession(catalog,new SyncSession.Port{ip="127.0.0.1",mask=IPAddress.Parse("255.0.0.0")},
+        ids,labels,(a,b,c)=>{if(a=="story")System.Threading.Interlocked.Increment(ref signals);},null,null,"trip","42")){
+        var pi=new ProcessStartInfo(args[0],"-cp \""+args[1]+"\" app.shizhen.lan.LinkTest"){
+          UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+        using(var test=Process.Start(pi)){
+          test.StandardInput.WriteLine(trip.code);
+          test.StandardInput.WriteLine(version);
+          string response=test.StandardOutput.ReadLine();
+          Check(response=="blocked","FAIL | SZ10 restricted edit: "+response);
+          var state=catalog.StoryState();
+          Check(signals==0&&catalog.StoryRevision()==version&&state[ids[0]][3]=="1"&&state[ids[2]][3]=="1",
+            "rejected mobile edits changed the clock or either pin");
+          Check(catalog.SuspendVerified(ids[3],new string('d',64)),"late source invalidation");
+          test.StandardInput.WriteLine("suspended");
+          Check(test.StandardOutput.ReadLine()=="protected"&&test.WaitForExit(6000)&&test.ExitCode==0,"preview reconnect");
+          state=catalog.StoryState();
+          Check(signals==2&&catalog.StoryRevision()==version+2&&state[ids[1]][1]=="1"&&state[ids[2]][1]=="1",
+            "preview favorites remain independent");
+        }
+      }
+      Check(!catalog.StoryEdit(ids[1],"P","1",version,group).ok,"desktop preview cannot replace pin");
+      var release=catalog.StoryEdit(ids[2],"P","0",version,group);
+      var saved=catalog.StoryState();
+      Check(release.ok&&release.members.SequenceEqual(new[]{ids[2]})&&saved[ids[2]][3]=="0"&&saved[ids[0]][3]=="1",
+        "explicit desktop release changed an unrelated pin");
+      Console.WriteLine("PASS | SZ10 preview guard, hidden pin retention, favorites, reconnect and late invalidation");
+    }
     static void Run(string[] args){
       var root=Path.Combine(Path.GetTempPath(),"ShizhenSync-"+Guid.NewGuid().ToString("N"));
       Directory.CreateDirectory(root);
@@ -85,6 +134,7 @@ namespace Shizhen {
           }
           Console.WriteLine("PASS | travel snapshots, phone favorite and pin, desktop changes, stale and repeated edits");
         }
+        CheckTripEligibility(args,root);
         var original=Path.Combine(root,"recovery.jpg");
         byte[] data=Enumerable.Range(0,Inbox.Chunk+123).Select(i=>(byte)(i%251)).ToArray();
         File.WriteAllBytes(original,data);

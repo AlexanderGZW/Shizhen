@@ -41,6 +41,15 @@ with tempfile.TemporaryDirectory() as tmp:
     db.execute("update photos set f=1 where id=2")
     layout()
     assert db.execute("select id from photos where scene=1 and chosen and cover").fetchall() == [(3,)]
+    db.execute("update photos set pinBlocked=1 where id%10=3 and album='trip-A'")
+    db.execute("update photos set p=1 where pinBlocked=1")
+    layout()
+    assert db.execute("select count(*) from photos where chosen and cover and id%10=1").fetchone() == (5000,)
+    assert db.execute("select count(*) from photos where pinBlocked=1 and p=1").fetchone() == (5000,)
+    db.execute("update photos set pinBlocked=0 where id=3")
+    layout()
+    assert db.execute("select id from photos where scene=1 and chosen and cover").fetchall() == [(3,)]
+    print("PASS | 5000 restricted pins retained without displacing valid covers, restored after verification")
     db.execute("update photos set p=0 where id=3")
     layout()
     assert db.execute("select id from photos where scene=1 and chosen and cover").fetchall() == [(1,)]

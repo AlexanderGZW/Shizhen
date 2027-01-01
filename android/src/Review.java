@@ -85,7 +85,7 @@ public final class Review extends Activity {
     void home(String note){
         stopCamera();disconnect();setup=null;
         title("拾帧   /   手机选片",null);
-        state(note.isEmpty()?"本地图库   ·   0.9.6-r13 测试版":note);
+        state(note.isEmpty()?"本地图库   ·   0.9.6-r15 测试版":note);
         ScrollView scroll=new ScrollView(this);LinearLayout view=box(1);scroll.addView(view);root.addView(scroll,layout(-1,0,1));
         view.addView(button("我的相册   /   时间轴",MINT,()->{gallery=new Gallery(this);gallery.library();}));
         view.addView(text("旅行精选、场景和收藏，离线也能看。",13,DIM));

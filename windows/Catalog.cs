@@ -189,7 +189,7 @@ namespace Shizhen {
     }
     // RecoveryList runs asynchronously and the web album may hold a previous
     // snapshot. Reject the whole grant if any position is no longer eligible.
-    internal bool CanShare(string[] ids,RestoreEntry[] restore){
+    internal bool CanShare(string[] ids,RestoreEntry[] restore,ISet<string> pinGrant=null){
       var selected=restore==null?ids:restore.Where(r=>!r.backup).Select(r=>r.id).ToArray();
       var digests=restore==null?null:restore.Where(r=>!r.backup).ToDictionary(r=>r.id,r=>r.digest);
       lock(this){
@@ -197,10 +197,11 @@ namespace Shizhen {
           int n=Math.Min(512,selected.Length-offset);
           var args=new string[n];
           Array.Copy(selected,offset,args,0,n);
-          var eligible=Query("SELECT id,token FROM photos JOIN analysis USING(token) WHERE quality"+
+          var eligible=Query("SELECT id,token,quality FROM photos JOIN analysis USING(token) WHERE quality"+
             (restore==null?">0":"=2")+" AND id IN ("+String.Join(",",Enumerable.Repeat("?",n))+")",args);
           if(eligible.Count!=n)return false;
           if(digests!=null&&eligible.Any(r=>!String.Equals(r[1],digests[r[0]],StringComparison.OrdinalIgnoreCase)))return false;
+          if(pinGrant!=null)foreach(var row in eligible)if(row[2]=="2")pinGrant.Add(row[0]);
         }
         return true;
       }
@@ -295,7 +296,7 @@ namespace Shizhen {
     // Favorites and scene overrides have independent revisions. A stale client
     // can safely repeat a committed write, but never overwrite a newer choice.
     internal sealed class Change {
-      public bool ok;
+      public bool ok,blocked;
       public long rev;
       public string field,id,value;
       internal string selected;
@@ -304,7 +305,7 @@ namespace Shizhen {
       // can split that scene again, so it also needs each member's own pv.
       public long[] pinVersions;
     }
-    internal Change StoryEdit(string id,string field,string value,long expected,string[] group){
+    internal Change StoryEdit(string id,string field,string value,long expected,string[] group,ISet<string> pinGrant=null){
       bool pin=field=="P";
       if((!pin&&field!="F")||(value!="0"&&value!="1")||expected<0||!group.Contains(id))throw new IOException("无效选择");
       if(!pin)group=new[]{id};
@@ -312,19 +313,49 @@ namespace Shizhen {
         if(MarkOf(id)==null)throw new IOException("照片已移出相册");
         long version=0;string selected="";
         var oldPins=pin?new HashSet<string>():null;
-        var versions=pin?new long[group.Length]:null;
-        for(int i=0;i<group.Length;i++){
-          string member=group[i];
-          var row=Query(pin?"SELECT p,pv FROM story WHERE id=?":"SELECT f,fv FROM story WHERE id=?",member).FirstOrDefault();
-          if(row==null)continue;
-          long current=long.Parse(row[1]);
+        var editable=pin?new List<string>():null;
+        var revisions=pin?new List<long>():null;
+        bool restricted=false;
+        long? releaseRevision=null;
+        // Keep the scene's version across all members, but only change
+        // eligible pins. Old decisions on partial analyses stay dormant.
+        foreach(string member in group){
+          var row=Query(pin?
+            "SELECT s.p,s.pv,a.quality FROM photos t LEFT JOIN analysis a ON a.token=t.token LEFT JOIN story s ON s.id=t.id WHERE t.id=?":
+            "SELECT f,fv FROM story WHERE id=?",member).FirstOrDefault();
+          if(row==null){
+            if(pin)throw new IOException("场景成员已变化，请重新打开相册");
+            continue;
+          }
+          long current=long.Parse(row[1]??"0");
           version=Math.Max(version,current);
-          if(pin)versions[i]=current;
+          if(pin){
+            // Both the original grant and the current catalog must allow a
+            // pin. Recheck here under the same lock as the eventual write.
+            if(row[2]!="2"||(pinGrant!=null&&!pinGrant.Contains(member))){
+              if(member==id){
+                restricted=true;
+                if(pinGrant==null&&value=="0"&&row[0]=="1")releaseRevision=current;
+              }
+              continue;
+            }
+            editable.Add(member);
+            revisions.Add(current);
+          }
           if(row[0]=="1"){
             selected=member;
             if(pin)oldPins.Add(member);
           }
         }
+        if(restricted&&!releaseRevision.HasValue)return new Change{blocked=true,rev=version,selected=selected};
+        if(releaseRevision.HasValue){
+          // The desktop may explicitly discard this single dormant pin.
+          // Preserve all other representatives even if scenes were merged.
+          group=new[]{id};
+          oldPins.Clear();oldPins.Add(id);selected=id;
+          revisions.Clear();revisions.Add(releaseRevision.Value);
+        }else if(pin)group=editable.ToArray();
+        var versions=pin?revisions.ToArray():null;
         var result=new Change{ok=false,field=field,id=id,value=value,rev=version,members=group,selected=selected,pinVersions=versions};
         // A merged scene may contain several previous representatives.
         // Keeping one still changes the others and requires a fresh revision.

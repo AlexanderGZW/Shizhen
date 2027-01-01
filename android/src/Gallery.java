@@ -305,7 +305,7 @@ final class Gallery {
                 }
             }
             check(e);db.publish(key,title);
-            Journey.Edit conflict=link.journey?Journey.send(db,link,key,()->check(e)):null;
+            Journey.Edit conflict=link.journey?Journey.send(db,link::call,key,()->check(e)):null;
             memory.evictAll();
             long received=0;
             for(int at=0;at<n;){
@@ -673,11 +673,12 @@ final class Gallery {
                 if(!detail){
                     TextView badge=(TextView)slot.getChildAt(2);
                     String message=(p.favorite?"♥  ":"")+(mode==2?"场景 "+p.scene+" · "+p.members+" 张":
-                        p.pinned?"已固定":p.pick?(mode==1?Journey.REASONS[p.reason]:"精选"):"");
+                        !p.canPin?"待核验":p.pinned?"已固定":p.pick?(mode==1?Journey.REASONS[p.reason]:"精选"):"");
                     if(columns==1&&mode==1)message="场景 "+p.scene+"   ·   "+message;
                     badge.setText(message);badge.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);
                 }else{
-                    recommendation.setText("场景 "+p.scene+"   ·   "+(p.pinned?"手动固定代表照":p.pick?Journey.REASONS[p.reason]:"未选为代表照"));
+                    recommendation.setText("场景 "+p.scene+"   ·   "+(!p.canPin?"请在电脑核验原片后重新同步":
+                        p.pinned?"手动固定代表照":p.pick?Journey.REASONS[p.reason]:"未选为代表照"));
                     if(a.linked())restoreAction.setOnClickListener(v->{
                         String label=a.title+" · "+pretty(p.stamp)+" · 场景 "+p.scene+" · "+p.ext;
                         RestoreCenter.lane.execute(()->{
@@ -689,7 +690,7 @@ final class Gallery {
                     });
                     actions.removeAllViews();
                     ui.add(actions,ui.button(p.favorite?"取消收藏":"♡ 收藏",p.favorite?ui.GOLD:ui.SURFACE,()->change(p,false,pos)));
-                    ui.add(actions,ui.button(p.pinned?"解除固定":"设为代表",p.pinned?ui.MINT:ui.SURFACE,()->change(p,true,pos)));
+                    if(p.canPin)ui.add(actions,ui.button(p.pinned?"解除固定":"设为代表",p.pinned?ui.MINT:ui.SURFACE,()->change(p,true,pos)));
                     ui.add(actions,ui.button("同组 "+p.members+" 张",ui.SURFACE,()->open(a.key,-p.scene)));
                     String source=new String[]{"无日期","拍摄时间","文件名推测","修改时间"}[p.kind];
                     ui.state(pretty(p.stamp)+(p.kind==0?"":"  "+p.stamp.substring(8,10)+":"+p.stamp.substring(10,12))+"   ·   "+source);
@@ -800,8 +801,10 @@ final class Gallery {
         ui.state("两端记录均已保留");
         String action=edit.field.equals("P")?(edit.val==1?"设为代表":"解除固定"):(edit.val==1?"收藏":"取消收藏");
         String which=edit.slot<0?"照片已移出共享范围":pretty(edit.stamp)+" · 场景 "+edit.scene+" · 第 "+(edit.slot+1)+" 张";
-        ui.root.addView(ui.text(which+"\n手机选择了「"+action+"」。"+(edit.regrouped()?"电脑分组已改变。":"电脑已有新选择。"),16,ui.INK));
-        if(edit.slot>=0&&!edit.regrouped()){
+        String reason=edit.blocked?"原片尚未通过电脑核验。选「稍后处理」保留手机选择，核验后重新同步。":
+            edit.slot<0?"请在电脑确认共享范围。":edit.regrouped()?"电脑分组已改变。":"电脑已有新选择。";
+        ui.root.addView(ui.text(which+"\n手机选择了「"+action+"」。"+reason,16,ui.INK));
+        if(edit.slot>=0&&!edit.regrouped()&&!edit.blocked){
             LinearLayout row=ui.box(0);ui.root.addView(row,ui.layout(-1,0,1));
             for(int i=0;i<2;i++){
                 boolean mobile=i==0;
@@ -818,7 +821,7 @@ final class Gallery {
                 });
             }
         }
-        if(edit.slot>=0)ui.root.addView(ui.button("使用手机选择",ui.MINT,()->run(e,()->{
+        if(edit.slot>=0&&!edit.blocked)ui.root.addView(ui.button("使用手机选择",ui.MINT,()->run(e,()->{
             db.db().execSQL("UPDATE edits SET expected=?,cluster=? WHERE album=? AND ref=? AND field=?",
                 new Object[]{edit.current,edit.currentCluster,key,edit.ref,edit.field});
             post(e,()->download(peer,key,title,count));
@@ -840,13 +843,16 @@ final class Gallery {
         worker.execute(()->{
             try{
                 pages.evictAll();
-                Journey.edit(db,a,photo,pin);
+                if(!Journey.edit(db,a,photo,pin)){
+                    post(e,()->{ui.toast("照片状态已变化，请重新选择");open(a.key,mode);});
+                    return;
+                }
                 boolean offline=false;
                 Journey.Edit conflict=null;
                 if(a.linked()&&link!=null&&!closed){
                     try{
                         if(!a.key.equals("trip-"+new JSONObject(link.connect()).getString("snapshot")))throw new IOException();
-                        conflict=Journey.send(db,link,a.key,()->{});
+                        conflict=Journey.send(db,link::call,a.key,()->{});
                     }catch(Exception ex){offline=true;}
                 }
                 final boolean lost=offline;

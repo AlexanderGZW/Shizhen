@@ -172,8 +172,14 @@ final class SendPhotos {
         long size=0;MessageDigest sha=MessageDigest.getInstance("SHA-256");
         try(PhotoInput in=new PhotoInput(open(it))){
             int r;
-            while((r=in.read(buffer,0,buffer.length))!=-1){
-                check();size+=r;if(size>MAX)throw new Rejected("超过 200 MiB");sha.update(buffer,0,r);
+            // A stale provider size must not turn a small scheduled read into
+            // a download of the entire replacement. Read one byte past it.
+            long limit=it.size>0?Math.min(it.size,MAX):MAX;
+            while((r=in.read(buffer,0,(int)Math.min(buffer.length,limit-size+1)))!=-1){
+                check();size+=r;
+                if(size>MAX)throw new Rejected("超过 200 MiB");
+                if(size>limit)throw new Rejected("文件已改变",Failure.TEMPORARY);
+                sha.update(buffer,0,r);
             }
         }
         // A provider can signal EOF early without throwing. Never offer

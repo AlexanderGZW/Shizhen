@@ -25,6 +25,10 @@ final class Ledger implements AutoCloseable {
     static final String AUDIT="UPDATE tasks SET state='audit',retry=0,attempts=0,reason='' WHERE seen=? AND state IN ('ok','missing','probe','audit')";
     static final String FAIL="UPDATE tasks SET attempts=attempts+1,state=?,reason=?,updated=?,retry=?+MIN(21600000,60000*(1 << MIN(attempts,9))) WHERE uri=?";
     static final String NEXT_RETRY="SELECT MIN(retry) FROM tasks WHERE seen=? AND state='retry' AND retry>0";
+    // Only confirmed, stable sources with a real content baseline. Unknown
+    // metadata already has its own daily, read-only CHECK path.
+    static final String SAMPLE="SELECT uri,bytes,digest FROM tasks WHERE seen=? AND state='ok' AND updated>0 AND updated<=? AND stamp>0 AND bytes BETWEEN 16 AND ? AND bytes=actual AND length(digest)=64 AND digest NOT GLOB '*[^a-fA-F0-9]*' ORDER BY updated,rowid LIMIT 16";
+    static final String SAMPLED="UPDATE tasks SET updated=?,state=?,reason=? WHERE uri=? AND seen=? AND state='ok' AND digest=?";
     final SQLiteDatabase db;
     final Context app;
     long generation;
@@ -38,6 +42,7 @@ final class Ledger implements AutoCloseable {
             db.execSQL(CREATE);
             db.execSQL("CREATE INDEX IF NOT EXISTS jobs08 ON tasks(seen,updated)");
             db.execSQL("CREATE TABLE IF NOT EXISTS profile08(id TEXT PRIMARY KEY)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS localCycle17(id INTEGER PRIMARY KEY,started INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS sent(uri TEXT PRIMARY KEY,bytes INTEGER,stamp INTEGER,digest TEXT)");
             // The owner is the public certificate fingerprint, never a device credential.
             try(Cursor cur=db.rawQuery("SELECT id FROM profile08 LIMIT 1",null)){
@@ -45,6 +50,7 @@ final class Ledger implements AutoCloseable {
                     db.execSQL("INSERT OR IGNORE INTO tasks(uri,bytes,stamp,actual,digest,state,seen) SELECT uri,bytes,stamp,bytes,digest,'audit',0 FROM sent");
                 }else if(!owner.equals(cur.getString(0))){
                     db.execSQL("DELETE FROM tasks");db.execSQL("DELETE FROM sent");
+                    db.execSQL("DELETE FROM localCycle17");
                 }
             }
             db.execSQL("DELETE FROM profile08");db.execSQL("INSERT INTO profile08 VALUES(?)",new Object[]{owner});
@@ -133,6 +139,57 @@ final class Ledger implements AutoCloseable {
         }
     }
     void complete(SendPhotos.Item it){exec(OK,it.hash,it.size,System.currentTimeMillis(),it.uri.toString());}
+    static final class Sample {
+        int same,changed,unreadable;
+        String summary(){
+            return "一致 "+same+" 张 · 变化 "+changed+" 张 · 未读 "+unreadable+" 张";
+        }
+    }
+    // Called only when there is no work due. No peer, no OPEN, no writes to
+    // the image, and no change to the record of the last full PC audit.
+    Sample sample(long now,Runnable guard)throws Exception{
+        try(Cursor c=db.rawQuery("SELECT started FROM localCycle17 WHERE id=1",null)){
+            if(c.moveToFirst()&&now>=c.getLong(0)&&now-c.getLong(0)<3600000L)return null;
+        }
+        long remaining=SendPhotos.MAX;
+        String[] args={""+generation,""+(now-86400000L),""+remaining};
+        try(Cursor rows=db.rawQuery(SAMPLE,args)){
+            if(!rows.moveToFirst())return null;
+            guard.run();
+            // Reserve the batch before opening any file, including on restart.
+            exec("INSERT OR REPLACE INTO localCycle17 VALUES(1,?)",now);
+            SendPhotos reader=new SendPhotos(app.getContentResolver(),null,guard);
+            Sample result=new Sample();
+            byte[] buffer=new byte[SendPhotos.CHUNK];
+            do{
+                long size=rows.getLong(1);
+                if(size>remaining)break;
+                guard.run();
+                remaining-=size;
+                String uri=rows.getString(0),expected=rows.getString(2);
+                SendPhotos.Item it=new SendPhotos.Item();
+                it.uri=Uri.parse(uri);it.size=size;
+                String state="ok",reason="";
+                try{
+                    reader.fingerprint(it,buffer);
+                    if(expected.equalsIgnoreCase(it.hash))result.same++;
+                    else{
+                        result.changed++;
+                        state="missing";
+                        reason="手机原片内容已变，请核对电脑副本或确认补传";
+                    }
+                }catch(SendPhotos.Rejected e){
+                    // A transient short read is not evidence of replacement.
+                    // Rotate past the item while retaining the previous receipt.
+                    result.unreadable++;
+                    reason="手机抽查未读到完整原片，保留上次确认";
+                }
+                guard.run();
+                exec(SAMPLED,now,state,reason,uri,generation,expected);
+            }while(rows.moveToNext());
+            return result;
+        }
+    }
     void error(SendPhotos.Item it,String state,String why,boolean temporary){
         long t=System.currentTimeMillis();
         exec(FAIL,BackupPolicy.afterFailure(state,temporary),why,t,t,it.uri.toString());

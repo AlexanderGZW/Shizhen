@@ -87,6 +87,21 @@ final class BackupQueueCheck {
             try(Cursor due=ledger.next(false)){
                 require(due.getCount()==2,"failed photo never became eligible");
             }
+            require(BackupJob.verified("verified")&&!BackupJob.verified("missing"),"wrong CHECK result");
+            try{
+                BackupJob.verified("other");throw new AssertionError("malformed CHECK accepted");
+            }catch(IOException expected){}
+            ledger.exec("UPDATE tasks SET state='audit',attempts=0,retry=0");
+            try{
+                BackupJob.verified("storage");throw new AssertionError("unreadable PC file accepted");
+            }catch(SendPhotos.Rejected e){
+                require(e.kind==SendPhotos.Failure.TEMPORARY,"PC read lock ended entire batch");
+                ledger.error(item,"audit",e.getMessage(),true);
+            }
+            try(Cursor due=ledger.next(true)){
+                require(due.moveToFirst()&&"good".equals(due.getString(0))&&!due.moveToNext(),"locked copy blocked sibling");
+            }
+            require(ledger.count("state='audit' AND attempts=1 AND retry>0")==1,"locked copy lost CHECK retry");
         }
         reject(sender,item,32,new ByteArrayInputStream(new byte[33]));
         reject(sender,item,8,new Broken("skip"));

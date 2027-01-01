@@ -98,3 +98,26 @@ with sqlite3.connect(':memory:') as queue:
     queue.execute(sql['OK'],('b'*64,32,65001,'bad'))
     assert queue.execute(sql['NEXT_RETRY'],(8,)).fetchone()[0] is None
 print("PASS | a failed source yields to healthy files, retries respect scan scope and deadlines")
+
+# Use the actual Android query with 50k confirmations, including a group of
+# ineligible rows that sort first. No source gets selected twice in a day.
+with sqlite3.connect(':memory:') as queue:
+    queue.execute(sql['CREATE'])
+    queue.execute('CREATE INDEX jobs08 ON tasks(seen,updated)')
+    digest='ae'*32
+    queue.executemany(sql['ADD'],((str(i),'item.jpg',256,10,42) for i in range(50000)))
+    queue.execute("UPDATE tasks SET state='ok',updated=1,actual=bytes,digest=?",(digest,))
+    excluded=["state='missing'","state='pending'","state='audit'","state='retry'","state='probe'",
+              "actual=NULL","actual=1","bytes=-1","stamp=0","digest=NULL","digest='short'",
+              "digest=replace(digest,'e','x')","updated=0","updated=999","seen=41"]
+    for i,edit in enumerate(excluded):
+        queue.execute('UPDATE tasks SET '+edit+' WHERE uri=?',(str(i),))
+    selected=queue.execute(sql['SAMPLE'],(42,1,200*1024**2)).fetchall()
+    assert [int(row[0]) for row in selected]==list(range(len(excluded),len(excluded)+16))
+    for uri,_,expected in selected:
+        assert queue.execute(sql['SAMPLED'],(100,'missing','changed',uri,42,'f'*64)).rowcount==0
+        assert queue.execute(sql['SAMPLED'],(100,'ok','',uri,42,expected)).rowcount==1
+    assert int(queue.execute(sql['SAMPLE'],(42,1,200*1024**2)).fetchone()[0])==len(excluded)+16
+    assert queue.execute(sql['SAMPLE'],(42,1,255)).fetchone() is None
+    assert queue.execute("SELECT COUNT(*) FROM tasks WHERE state='pending'").fetchone()[0]==1
+print("PASS | 50,000 idle backup records, bounded rotation, digest guard and isolated pending uploads")

@@ -6,9 +6,11 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.util.concurrent.CancellationException;
+import java.io.*;
 
 // Only installed by the isolated instrumentation APK. These rows and
 // failures travel through Android's real ContentResolver and SQLite.
@@ -16,6 +18,15 @@ public final class DirectoryCheck extends ContentProvider {
     static final Uri TREE=DocumentsContract.buildTreeDocumentUri("app.shizhen.gesturetest.photos","album");
     static final int ROWS=410;
     static volatile String mode="ready";
+    static volatile int opens;
+    @Override public ParcelFileDescriptor openFile(Uri uri,String access)throws FileNotFoundException{
+        if(!mode.equals("sample")||!"r".equals(access))throw new FileNotFoundException();
+        opens++;
+        String id=DocumentsContract.getDocumentId(uri);
+        if(id.equals("item2"))throw new FileNotFoundException();
+        File source=new File(getContext().getCacheDir(),id.equals("item0")?"swap.jpg":"control.jpg");
+        return ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY);
+    }
 
     @Override public boolean onCreate(){return true;}
     @Override public String getType(Uri uri){return null;}
@@ -41,7 +52,7 @@ public final class DirectoryCheck extends ContentProvider {
                 .add(Document.COLUMN_DOCUMENT_ID,"nested").add(Document.COLUMN_MIME_TYPE,Document.MIME_TYPE_DIR);
             return c;
         }
-        int count=source.equals("error")||source.equals("empty")?0:source.equals("loading")?1:
+        int count=source.equals("sample")?20:source.equals("error")||source.equals("empty")?0:source.equals("loading")?1:
             source.equals("shrunk")?300:ROWS;
         for(int i=0;i<count;i++){
             long stamp=i==0&&source.startsWith("recent")?System.currentTimeMillis():1;
@@ -126,6 +137,71 @@ public final class DirectoryCheck extends ContentProvider {
 
     static void require(boolean passed,String reason){
         if(!passed)throw new AssertionError(reason);
+    }
+    static File sample(Context c,String name,int value)throws Exception{
+        File f=new File(c.getCacheDir(),name);
+        byte[] bytes=new byte[32];bytes[18]=(byte)value;
+        try(FileOutputStream stream=new FileOutputStream(f)){stream.write(bytes);}
+        require(f.setLastModified(1735689600000L),"fixture timestamp");
+        return f;
+    }
+    static void checkBackupSource(Context c)throws Exception{
+        mode="sample";
+        SharedPreferences options=c.getSharedPreferences("sample-options",0);
+        require(!BackupJob.sampleEnabled(options),"unexpected opt-in");
+        options.edit().putBoolean("sample",true).apply();
+        require(BackupJob.sampleEnabled(options),"local sample not enabled");
+        for(String blocked:new String[]{"requested","checking","audit","repair","paused"}){
+            options.edit().putBoolean(blocked,true).apply();
+            require(!BackupJob.sampleEnabled(options),"ignored "+blocked);
+            options.edit().remove(blocked).apply();
+        }
+        long now=System.currentTimeMillis();
+        try(Ledger l=new Ledger(c,"sample17")){
+            sample(c,"control.jpg",1);
+            File first=sample(c,"swap.jpg",1);
+            long size=first.length(),time=first.lastModified();
+            l.scan(TREE,()->{},false,false);
+            SendPhotos reader=new SendPhotos(c.getContentResolver(),null,()->{});
+            SendPhotos.Item it=new SendPhotos.Item();
+            it.size=size;it.uri=Uri.parse(ref(0));
+            reader.fingerprint(it,new byte[64]);
+            String original=it.hash;
+            l.exec("UPDATE tasks SET state='ok',digest=?,actual=bytes,updated=?",original,now-2*86400000L);
+            File second=sample(c,"swap.jpg",2);
+            reader.fingerprint(it,new byte[64]);
+            require(size==second.length()&&time==second.lastModified()&&!it.hash.equals(original),"fixture replacement");
+            opens=0;
+            l.scan(TREE,()->{},false,false);
+            require(opens==0&&l.count("state='ok'")==20,"incremental scan unnecessarily reopened files");
+            Ledger.Sample batch=l.sample(now,()->{});
+            require(l.count("state='missing'")==1,"unchanged URI, time and length hid different mobile content");
+            require(batch.same==14&&batch.changed==1&&batch.unreadable==1&&opens==16,"unbounded or incomplete sample");
+            require(l.count("state='missing' AND name='item0.jpg' AND digest='"+original+"'")==1,"lost original receipt");
+            require(l.count("state='ok' AND name='item2.jpg' AND reason<>''")==1,"transient failure lost receipt");
+            try(Cursor next=l.next(false)){require(!next.moveToNext(),"unrequested upload");}
+        }
+        try(Ledger l=new Ledger(c,"sample17")){
+            l.scan(TREE,()->{},false,false);
+            require(l.sample(now+3599999L,()->{})==null&&opens==16,"restart bypassed hourly limit");
+            Ledger.Sample remaining=l.sample(now+3600000L,()->{});
+            require(remaining.same==4&&opens==20,"oldest-first rotation");
+            require(l.sample(now+7200000L,()->{})==null&&opens==20,"same day rescan");
+            l.exec("UPDATE tasks SET updated=?,bytes=?,actual=? WHERE name='item1.jpg'",now-86400000L,SendPhotos.MAX,SendPhotos.MAX);
+            l.exec("UPDATE tasks SET updated=? WHERE name='item3.jpg'",now-86400000L);
+            Ledger.Sample bounded=l.sample(now+7200000L,()->{});
+            require(bounded.unreadable==1&&opens==21&&l.count("state='missing'")==1,"byte limit or false change");
+            try{
+                l.sample(now+10800000L,()->{if(opens>21)throw new BackupJob.StopSample();});
+                throw new AssertionError("interruption not propagated");
+            }catch(BackupJob.StopSample expected){}
+            require(opens==22&&l.count("state='missing'")==1&&l.count("state='ok'")==19,"interrupted read committed");
+            l.exec(Ledger.AUDIT,l.generation);
+            require(l.count("state='audit'")==20&&l.sample(now+14400000L,()->{})==null,"audit scope");
+            l.exec("UPDATE tasks SET state='missing' WHERE name='item0.jpg'");
+            l.exec(Ledger.REPAIR,l.generation);
+            require(l.count("state='pending' AND name='item0.jpg'")==1,"explicit repair");
+        }finally{mode="ready";}
     }
     static void prepare(Context c)throws Exception{
         try(Ledger ledger=new Ledger(c,"local-test")){

@@ -46,15 +46,32 @@ namespace Shizhen {
       using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(file)).Replace("-","").ToLowerInvariant();
     }
     internal Func<string,string> lookup;
+    static bool MatchesFile(string path,long size,string digest,ref bool unreadable){
+      try{
+        // File.Exists also returns false on access errors. Distinguish a
+        // removed candidate from one we could not rule out as a duplicate.
+        if((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)return false;
+        if(new FileInfo(path).Length!=size)return false;
+        using(var stream=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+          return stream.Length==size&&String.Equals(digest,Hash(stream),StringComparison.OrdinalIgnoreCase);
+      }catch(FileNotFoundException){return false;}
+       catch(IOException){unreadable=true;}
+       catch(UnauthorizedAccessException){unreadable=true;}
+      return false;
+    }
     internal string Match(long size,string digest){
+      CheckRoot();
+      bool unreadable=false;
+      string cached=null;
       if(lookup!=null){
         var name=lookup(digest);
-        if(!string.IsNullOrEmpty(name)&&Path.GetFileName(name)==name){
-          var cached=Path.Combine(root,name);
-          if(File.Exists(cached)&&new FileInfo(cached).Length==size&&Catalog.Healthy(cached,digest))return cached;
+        if(!string.IsNullOrEmpty(name)&&Path.GetFileName(name)==name&&!name.Contains(":")){
+          cached=Path.Combine(root,name);
+          if(MatchesFile(cached,size,digest,ref unreadable))return cached;
         }
       }
       if(!indexed){
+        bySize.Clear();
         foreach(var f in new DirectoryInfo(root).EnumerateFiles()){
           if((f.Attributes&FileAttributes.ReparsePoint)==0&&allowed.Contains(f.Extension.ToLowerInvariant()))Add(f.Length,f.FullName);
         }
@@ -62,11 +79,11 @@ namespace Shizhen {
       }
       List<string> list;
       if(bySize.TryGetValue(size,out list))foreach(var path in list){
-        var f=new FileInfo(path);
-        if(!f.Exists||(f.Attributes&FileAttributes.ReparsePoint)!=0||f.Length!=size)continue;
-        using(var stream=f.Open(FileMode.Open,FileAccess.Read,FileShare.Read))
-          if(digest==Hash(stream))return path;
+        if(path!=cached&&MatchesFile(path,size,digest,ref unreadable))return path;
       }
+      // CHECK may only say missing, and OPEN may only create a new copy,
+      // after all candidates have been ruled out. A later match wins.
+      if(unreadable)throw new IOException("暂时无法核对接收目录中的文件");
       return null;
     }
     static string Clean(string encoded){
@@ -107,7 +124,6 @@ namespace Shizhen {
         if(a.Length!=5||!Regex.IsMatch(a[1],@"\A[a-f0-9]{64}\z")||
           !long.TryParse(a[2],out size)||size<16||size>MaxSize||!long.TryParse(a[3],out modified))return Fail("type");
         name=Clean(a[4]);digest=a[1];
-        box.CheckRoot();
         lock(box.gate){
           if(box.closed||++box.offers>20000)return Fail("limit");
         }

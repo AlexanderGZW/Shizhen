@@ -41,6 +41,23 @@ public final class BackupJob extends JobService {
     }
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("home07",MODE_PRIVATE);}
     static boolean enabled(Context c){return prefs(c).contains("secret");}
+    static boolean sampleEnabled(SharedPreferences p){
+        return p.getBoolean("sample",false)&&!p.getBoolean("paused",false)&&!p.getBoolean("requested",false)
+            &&!p.getBoolean("checking",false)&&!p.getBoolean("audit",false)&&!p.getBoolean("repair",false);
+    }
+    static boolean pluggedIn(Context c){
+        Intent battery=c.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        return battery!=null&&battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
+    }
+    static boolean verified(String status)throws IOException,SendPhotos.Rejected{
+        if("verified".equals(status))return true;
+        if("missing".equals(status))return false;
+        // CHECK read failures are per-file. Keep the read-only state and let
+        // later photos continue, even when one PC file is locked.
+        if("storage".equals(status))throw new SendPhotos.Rejected(
+            "电脑副本暂时无法读取，稍后重试核对",SendPhotos.Failure.TEMPORARY);
+        throw new IOException();
+    }
     static boolean hasReadGrant(Context c,Uri tree){
         for(UriPermission grant:c.getContentResolver().getPersistedUriPermissions()){
             if(grant.isReadPermission()&&grant.getUri().equals(tree))return true;
@@ -241,6 +258,7 @@ public final class BackupJob extends JobService {
         }
     }
     static class Halt extends RuntimeException{}
+    static class StopSample extends RuntimeException{}
     static class Run {
         final BackupJob service;
         final Context c;final SharedPreferences p;
@@ -319,6 +337,26 @@ public final class BackupJob extends JobService {
                 if(!cancelled&&enabled(c))p.edit().putString("summary",summary).putString("details",l.failures()).apply();
             }
         }
+        int sampleIdle(Ledger l)throws Exception{
+            if(!sampleEnabled(p)||!pluggedIn(c))return 0;
+            try{
+                Ledger.Sample sample=l.sample(System.currentTimeMillis(),()->{
+                    boolean recheck=SystemClock.elapsedRealtime()>=nextCheck;
+                    guard();
+                    if(!sampleEnabled(p)||(recheck&&!pluggedIn(c)))throw new StopSample();
+                });
+                if(sample==null)return 0;
+                synchronized(BackupJob.class){
+                    if(!cancelled&&enabled(c))
+                        p.edit().putString("lastSample",time()+"  "+sample.summary()).apply();
+                }
+                event("手机原片抽查 · "+sample.summary());
+                return sample.unreadable;
+            }catch(StopSample stopped){
+                event("手机原片抽查已暂停");
+                return 0;
+            }
+        }
         void finishCheck(boolean successful){
             // Release the read-only run even if nothing was due. Delayed items
             // remain audit/probe in SQLite without blocking ordinary backups.
@@ -376,8 +414,12 @@ public final class BackupJob extends JobService {
                             }
                             if(l.recent>0)more=true;
                             else retryAt=l.retryAt(checking);
+                            // Only spend idle time on an optional local read.
+                            // Never extend a repair, continuation or manual audit.
+                            int unread=!repair&&!more&&continuation==0&&retryAt==0?sampleIdle(l):0;
                             int missing=l.count("state='missing'");
                             if(missing>0)status("有 "+missing+" 张副本缺失或变更 · 确认后才会补传");
+                            else if(unread>0)status("手机抽查有 "+unread+" 张未读，保留上次确认");
                             else if(retryAt>0)status("部分照片等待自动重试，请查看详情");
                             else status(l.count("state<>'ok'")>0?"有未完成项，请查看详情":l.recent>0?"等待新照片写入稳定":"检查完成 · 无新增");
                             return false;
@@ -405,11 +447,10 @@ public final class BackupJob extends JobService {
                                             if(!audit){status("电脑端需升级到 v0.8 后才能核对");return false;}
                                             sender.fingerprint(it,buffer);
                                             String result=new JSONObject(link.call("CHECK "+it.hash+" "+it.size)).getString("status");
-                                            if(result.equals("missing")){
+                                            if(!verified(result)){
                                                 l.exec("UPDATE tasks SET state='missing',reason='电脑副本缺失或内容已变化',attempts=0,retry=0,updated=? WHERE uri=?",System.currentTimeMillis(),uri);
                                                 continue;
                                             }
-                                            if(!result.equals("verified"))throw new IOException();
                                         }else{
                                             l.exec("UPDATE tasks SET state='sending' WHERE uri=?",uri);
                                             sender.progressUpdate=offset->l.exec("UPDATE tasks SET offset=? WHERE uri=?",offset,uri);

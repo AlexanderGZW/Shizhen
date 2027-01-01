@@ -41,7 +41,8 @@ final class HomeSetup {
             if(ui.setup!=HomeSetup.this||!ui.foreground||status==null)return;
             String line=p.getString("status","等待调度");
             if(!p.getBoolean("paused",false)&&!BackupJob.power(ui))line="正在等待充电或电量恢复";
-            status.setText(line+"\n"+p.getString("summary","正在建立备份记录")+"\n最近检查  "+p.getString("lastScan","—")+"   保存  "+p.getString("lastSaved","—")+"\n副本核对  "+p.getString("lastAudit","尚未核对")+p.getString("details",""));
+            String sample=p.getBoolean("sample",false)?"\n手机抽查  "+p.getString("lastSample","暂无记录"):"";
+            status.setText(line+"\n"+p.getString("summary","正在建立备份记录")+"\n最近检查  "+p.getString("lastScan","—")+"   保存  "+p.getString("lastSaved","—")+"\n副本核对  "+p.getString("lastAudit","尚未核对")+sample+p.getString("details",""));
             ui.main.postDelayed(this,2000);
         }
     };
@@ -79,6 +80,12 @@ final class HomeSetup {
             btn("查看脱敏诊断",false,this::diagnostics);
             toggle("charging","仅在充电时备份",false);
             toggle("protect","低电量暂停",true);
+            boolean sample=p.getBoolean("sample",false);
+            btn("接电时抽查手机原片"+(sample?"  ·  已开启":"  ·  已关闭"),false,()->{
+                p.edit().putBoolean("sample",!sample).apply();
+                show();
+            });
+            text("增量任务空闲时，对照上次确认的内容检查手机照片，只抽查至少 24 小时没检查的原片。每小时最多一批，每批最多 16 张，登记大小合计不超过 200 MiB。抽查只读手机，发现变化需确认补传。检查电脑请用「核对电脑副本」。");
             btn("解除配对并清除记录",false,()->new AlertDialog.Builder(ui).setTitle("关闭家庭备份？")
                 .setMessage("将取消后台任务、释放目录授权并清除手机备份记录。两端原片均保留。请在电脑端也解除配对。")
                 .setPositiveButton("解除配对",(d,w)->{BackupJob.stop(ui,true);ui.home("已关闭自动备份");}).setNegativeButton("取消",null).show());
@@ -159,7 +166,7 @@ final class HomeSetup {
         long delay=p.getLong("nextDelay",0);
         String once=jobs.getPendingJob(BackupJob.MANUAL)!=null?"手动检查已安排":
             jobs.getPendingJob(BackupJob.ONCE)==null?"无":delay>0?"已安排，最短延时 "+delay/1000+" 秒":"已安排";
-        String diagnostic="拾帧 0.9.6-r16 · Android API "+Build.VERSION.SDK_INT+
+        String diagnostic="拾帧 0.9.6-r17 · Android API "+Build.VERSION.SDK_INT+
             "\n周期任务  "+(jobs.getPendingJob(BackupJob.PERIOD)==null?"未安排":"已安排")+
             "\n单次任务  "+once+
             "\nWi-Fi  "+(BackupJob.wireless(ui)==null?"不可用":"已连接")+
@@ -169,6 +176,7 @@ final class HomeSetup {
             "\n连续中断  "+p.getInt("interruptions",0)+" 次"+(p.getInt("interruptions",0)>=BackupPolicy.MAX_INTERRUPTS?" · 等待周期任务":"")+
             "\n"+p.getString("status","")+"\n"+p.getString("summary","")+
             "\n上次保存  "+p.getString("lastSaved","—")+"\n上次核对  "+p.getString("lastAudit","—")+
+            "\n手机抽查  "+(p.getBoolean("sample",false)?p.getString("lastSample","暂无记录"):"已关闭")+
             "\n\n最近事件\n"+p.getString("events","暂无记录");
         new AlertDialog.Builder(ui).setTitle("本机诊断 · 无文件名和地址").setMessage(diagnostic)
             .setNeutralButton("重新授权",(d,w)->chooseDirectory(REAUTHORIZE))

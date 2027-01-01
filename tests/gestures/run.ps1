@@ -54,6 +54,7 @@ try{
     if(!($result -match 'PASS \| Android grid') -or !($result -match 'PASS \| Android review page') -or
         !($result -match 'PASS \| Android restore directory') -or !($result -match 'PASS \| Android travel pins') -or
         !($result -match 'PASS \| Android travel identity') -or
+        !($result -match 'PASS \| Android idle backup sample') -or
         !($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Android instrumentation assertions failed'}
 }finally{
     & $Adb -s $Serial uninstall $package

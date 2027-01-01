@@ -212,6 +212,71 @@ namespace Shizhen {
         catalog.MarkOf(id)=="keep"&&catalog.StoryState()[id][1]=="1","same-path round trip mixed decisions and grants");
       Console.WriteLine("PASS | pending scan guard, home recovery, forget/reimport, same path ID change and decision retention");
     }
+    static void CheckHomeCopies(Process phone,string root){
+      // This is the synthetic upload inside ShizhenSync-<guid>, never a user file.
+      string path=Path.Combine(root,"backup.jpg");
+      var files=new HashSet<string>(Directory.GetFiles(root));
+      var receipts=catalog.Tickets(root,true).Select(t=>t.id).ToArray();
+      byte[] original=File.ReadAllBytes(path);
+      DateTime timestamp=File.GetLastWriteTimeUtc(path);
+      Check(original.Length==2048&&original[1023]==0,"synthetic home backup");
+      Check(phone.StandardOutput.ReadLine()=="phone-edited","changed phone digest must be missing");
+      Check(files.SetEquals(Directory.GetFiles(root))&&original.SequenceEqual(File.ReadAllBytes(path))&&
+        File.GetLastWriteTimeUtc(path)==timestamp,"read-only CHECK wrote a file");
+      byte[] changed=(byte[])original.Clone();
+      changed[1023]^=1;
+      try{
+        File.WriteAllBytes(path,changed);File.SetLastWriteTimeUtc(path,timestamp);
+        Check(new FileInfo(path).Length==original.Length&&File.GetLastWriteTimeUtc(path)==timestamp,
+          "replacement did not preserve metadata");
+        phone.StandardInput.WriteLine("desktop-edited");
+        Check(phone.StandardOutput.ReadLine()=="replacement-detected","receipt hid a changed backup");
+        Check(changed.SequenceEqual(File.ReadAllBytes(path)),"CHECK overwrote changed bytes");
+      }finally{
+        File.WriteAllBytes(path,original);File.SetLastWriteTimeUtc(path,timestamp);
+      }
+      phone.StandardInput.WriteLine("desktop-restored");
+      Check(phone.StandardOutput.ReadLine()=="lock-test","restored content check");
+      using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None)){
+        phone.StandardInput.WriteLine("locked");
+        Check(phone.StandardOutput.ReadLine()=="retry-later","unreadable CHECK and OPEN must report storage");
+        Check(files.SetEquals(Directory.GetFiles(root)),"unreadable OPEN created a partial upload");
+      }
+      phone.StandardInput.WriteLine("unlocked");
+      Check(phone.StandardOutput.ReadLine()=="paired","restored pin, peer and verified copy");
+      Check(files.SetEquals(Directory.GetFiles(root))&&original.SequenceEqual(File.ReadAllBytes(path))&&
+        receipts.SequenceEqual(catalog.Tickets(root,true).Select(t=>t.id)),"CHECK added files or receipts");
+      Console.WriteLine("PASS | SZ7 read-only CHECK, changed phone digest, same-size same-time PC replacement and restored bytes");
+      Console.WriteLine("PASS | SZ7 locked receipt reports storage on CHECK and OPEN, then verifies after unlock");
+    }
+    static void CheckLockedCandidates(string parent){
+      var box=new Inbox(parent);
+      byte[] bytes=new byte[2048];
+      bytes[0]=255;bytes[1]=216;bytes[2]=255;
+      string digest;
+      using(var input=new MemoryStream(bytes))digest=Inbox.Hash(input);
+      foreach(string name in new[]{"one.jpg","two.jpg"})File.WriteAllBytes(Path.Combine(box.root,name),bytes);
+      // Use the actual enumeration order. Do not assume an alphabetical listing.
+      var paths=new DirectoryInfo(box.root).EnumerateFiles().Select(f=>f.FullName).ToArray();
+      Check(paths.Length==2&&box.Match(bytes.Length,digest)==paths[0],"prime size index");
+      using(File.Open(paths[0],FileMode.Open,FileAccess.Read,FileShare.None))
+      using(var transfer=new Inbox.Transfer(box,(a,b,c)=>{})){
+        string status;
+        try{status=box.Match(bytes.Length,digest)==paths[1]?"verified":"missing";}
+        catch(IOException){status="storage";}
+        Console.WriteLine("locked first candidate | 2048 bytes, readable matching second candidate: "+status);
+        Check(status=="verified","locked first file hid matching second file");
+        box.lookup=hash=>hash==digest?Path.GetFileName(paths[0]):null;
+        string name=Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("copy.jpg"));
+        transfer.Begin(new[]{"OPEN",digest,"2048","0",name});
+        Check(box.Files().Single()==paths[1]&&Directory.GetFiles(box.root).Length==2,"OPEN missed healthy copy");
+        bool uncertain=false;
+        try{box.Match(bytes.Length,new string('0',64));}catch(IOException){uncertain=true;}
+        Check(uncertain,"unreadable candidate was treated as missing");
+      }
+      Check(box.Match(bytes.Length,new string('0',64))==null,"readable non-matches should be missing");
+      Console.WriteLine("PASS | locked first file, matching sibling, OPEN dedup and uncertain negative");
+    }
     static void Run(string[] args){
       var root=Path.Combine(Path.GetTempPath(),"ShizhenSync-"+Guid.NewGuid().ToString("N"));
       Directory.CreateDirectory(root);
@@ -352,13 +417,14 @@ namespace Shizhen {
             test.StandardInput.WriteLine("restored");
             Check(test.StandardOutput.ReadLine()=="discovered","address failover via UDP");
             Console.WriteLine("PASS | simulated IP change, UDP discovery over loopback, pinned TLS reconnect");
-            Check(test.StandardOutput.ReadLine()=="paired","restored pin and peer");
+            CheckHomeCopies(test,box.root);
             Check(db.Waiting(box.root)==2,"idempotent retry");
           }
           saved.Delete();test.StandardInput.WriteLine("closed");
           Check(test.StandardOutput.ReadLine()=="unpaired"&&test.WaitForExit(6000)&&test.ExitCode==0,"revoke");
           Check(!saved.Exists&&db.Waiting(box.root)==2&&File.Exists(Path.Combine(box.root,"backup.jpg")),"retention");
           Console.WriteLine("PASS | home pair, DPAPI restart, reject second phone, repeat backup, queue, revoke and retention");
+          CheckLockedCandidates(Path.Combine(root,"locked17"));
         }
         Console.WriteLine("PASS | TLS pin, pairing, private thumbnail page, two-way sync, conflict, reconnect, single device, revoke, undo and export verification");
       }

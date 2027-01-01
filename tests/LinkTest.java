@@ -192,8 +192,27 @@ public class LinkTest{
       System.out.println("discovered");
       verify(again.connect().contains("\"protocol\":7"));
       verify(again.call(offer).contains("duplicate"));
-      verify(again.call("CHECK "+offer.split(" ")[1]+" 2048").contains("verified"));
+      String check="CHECK "+offer.split(" ")[1]+" 2048";
+      verify(again.call(check).contains("verified"));
       verify(again.call("CHECK "+offer.split(" ")[1]+" 2047").contains("missing"));
+      // With identical metadata, only the bytes on the phone have changed.
+      // Send the new digest alone. No OPEN/BLOCK/SEAL during verification.
+      byte[] edited=item.clone();edited[1023]^=1;
+      String editedCheck="CHECK "+open("backup.jpg",edited).split(" ")[1]+" 2048";
+      verify(again.call(editedCheck).contains("missing"));
+      System.out.println("phone-edited");verify(input.nextLine().equals("desktop-edited"));
+      // The PC receipt and size index still point to this path and the old
+      // digest. Checking the old phone bytes must now fail on the same link.
+      verify(again.call(check).contains("missing"));
+      System.out.println("replacement-detected");verify(input.nextLine().equals("desktop-restored"));
+      verify(again.call(check).contains("verified"));
+      verify(again.call(editedCheck).contains("missing"));
+      System.out.println("lock-test");verify(input.nextLine().equals("locked"));
+      verify(again.call(check).contains("storage"));
+      verify(again.call(offer).contains("storage"));
+      System.out.println("retry-later");verify(input.nextLine().equals("unlocked"));
+      verify(again.call(check).contains("verified"));
+      verify(again.call(offer).contains("duplicate"));
       verify(again.call("DONE").contains("done"));again.close();
       System.out.println("paired");verify(input.nextLine().equals("closed"));
       try{again=new Link(code,home.client);again.connect();throw new AssertionError("still listening");}

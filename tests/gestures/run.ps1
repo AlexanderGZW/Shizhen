@@ -24,7 +24,7 @@ $java=Join-Path $Jdk bin\java.exe
 $sources=(Get-ChildItem "$android\src\*.java").FullName
 & "$Tools\aapt2.exe" link -I $Platform --manifest "$PSScriptRoot\AndroidManifest.xml" -o "$work\test.apk"
 Assert-GestureStep 'manifest'
-& "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$work\classes" @sources "$PSScriptRoot\GestureTest.java" "$PSScriptRoot\BackupQueueCheck.java"
+& "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$work\classes" @sources "$PSScriptRoot\GestureTest.java" "$PSScriptRoot\BackupQueueCheck.java" "$PSScriptRoot\DirectoryCheck.java"
 Assert-GestureStep 'javac'
 & "$Jdk\bin\jar.exe" cf "$work\app.jar" -C "$work\classes" .
 Assert-GestureStep 'classes'
@@ -39,9 +39,15 @@ Assert-GestureStep 'temporary test certificate'
 & $java -jar "$Tools\lib\apksigner.jar" sign --ks "$work\temporary.keystore" --ks-pass pass:android "$work\aligned.apk"
 Assert-GestureStep 'signing'
 Remove-Item -LiteralPath "$work\temporary.keystore"
-& $Adb -s $Serial install -t "$work\aligned.apk"
+& $Adb -s $Serial install --no-incremental -t "$work\aligned.apk"
 Assert-GestureStep 'test install'
 try{
+    $first=& $Adb -s $Serial shell am instrument -w -r -e directory prepare "$package/app.shizhen.lan.GestureTest"
+    $first
+    Assert-GestureStep 'directory setup'
+    if(!($first -match 'PASS \| directory interrupted') -or !($first -match 'INSTRUMENTATION_CODE: -1')){throw 'Directory setup failed'}
+    & $Adb -s $Serial shell am force-stop $package
+    Assert-GestureStep 'restart isolated test process'
     $result=& $Adb -s $Serial shell am instrument -w -r "$package/app.shizhen.lan.GestureTest"
     $result
     Assert-GestureStep 'instrumentation'

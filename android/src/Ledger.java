@@ -4,6 +4,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
+import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.*;
@@ -51,34 +52,72 @@ final class Ledger implements AutoCloseable {
         }finally{db.endTransaction();}
     }
     void exec(String sql,Object...args){db.execSQL(sql,args);}
-    void scan(Uri tree,Runnable guard,boolean auditing)throws Exception{
-        generation=System.currentTimeMillis();
+    static final class DirectoryPending extends IOException {
+        final boolean writing;
+        DirectoryPending(boolean writing){this.writing=writing;}
+    }
+    private static void checkListing(Cursor cur)throws DirectoryPending{
+        if(cur==null)throw new DirectoryPending(false);
+        Bundle extras=cur.getExtras();
+        // The provider's error text may contain a private path. Never log it.
+        if(extras!=null&&(extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)
+                ||extras.get(DocumentsContract.EXTRA_ERROR)!=null))
+            throw new DirectoryPending(false);
+    }
+    private boolean inRequestedScope(String uri,boolean auditing){
+        // Match AUDIT and REPAIR. A newly captured photo has no previous
+        // copy to verify and must not block a check of already saved photos.
+        String states=auditing?"('ok','missing','probe','audit')":"('missing','error','retry')";
+        try(Cursor c=db.rawQuery("SELECT 1 FROM tasks WHERE uri=? AND state IN "+states,new String[]{uri})){
+            return c.moveToFirst();
+        }
+    }
+    void scan(Uri tree,Runnable guard,boolean auditing,boolean repair)throws Exception{
+        long now=System.currentTimeMillis(),batch=now;
+        int skipped=0,writing=0;
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
         String[] projection={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE};
-        try(Cursor cur=app.getContentResolver().query(children,projection,null,null,null)){
-            if(cur==null)throw new FileNotFoundException();
-            int i=0;
-            db.beginTransaction();
-            try{
+        // A continuation can refer to the previous snapshot across process
+        // restarts. Publish the new membership and state changes together.
+        // This DB is private to the single backup worker.
+        db.beginTransaction();
+        try{
+            try(Cursor prior=db.rawQuery("SELECT MAX(seen) FROM tasks",null)){
+                if(prior.moveToFirst()&&!prior.isNull(0))batch=Math.max(now,prior.getLong(0)+1);
+            }
+            try(Cursor cur=app.getContentResolver().query(children,projection,null,null,null)){
+                checkListing(cur);
+                int rows=cur.getCount(),read=0;
                 while(cur.moveToNext()){
                     guard.run();
-                    if(++i%256==0){db.setTransactionSuccessful();db.endTransaction();db.beginTransaction();}
+                    read++;
                     if(Document.MIME_TYPE_DIR.equals(cur.getString(4)))continue;
                     String name=cur.getString(0);
                     long stamp=cur.isNull(2)?0:cur.getLong(2),size=cur.isNull(1)?-1:cur.getLong(1);
-                    if(name==null||name.startsWith(".")||name.lastIndexOf('.')<=0||!SendPhotos.ext.contains(name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT))||size>SendPhotos.MAX||size==0){ignored++;continue;}
-                    if(stamp>0&&Math.abs(generation-stamp)<8000){recent++;continue;}
+                    if(name==null||name.startsWith(".")||name.lastIndexOf('.')<=0||!SendPhotos.ext.contains(name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT))||size>SendPhotos.MAX){skipped++;continue;}
+                    if(cur.isNull(3))throw new DirectoryPending(false);
                     String uri=DocumentsContract.buildDocumentUriUsingTree(tree,cur.getString(3)).toString();
-                    exec(ADD,uri,name,size,stamp,generation);
-                    exec(REFRESH,generation,name,uri);
+                    if(stamp>0&&Math.abs(now-stamp)<8000){
+                        if((auditing||repair)&&inRequestedScope(uri,auditing))throw new DirectoryPending(true);
+                        writing++;
+                        continue;
+                    }
+                    if(size==0){skipped++;continue;}
+                    exec(ADD,uri,name,size,stamp,batch);
+                    exec(REFRESH,batch,name,uri);
                     exec(CHANGED,size,stamp,auditing?1:0,uri,size,stamp);
                 }
-                // A daily content probe covers unreliable providers. An explicit audit
-                // also rehashes files with apparently unchanged metadata.
-                exec("UPDATE tasks SET state='probe' WHERE seen=? AND state='ok' AND (stamp<=0 OR bytes<0) AND updated<?",generation,generation-86400000L);
-                db.setTransactionSuccessful();
-            }finally{db.endTransaction();}
-        }
+                checkListing(cur);
+                if(read!=rows||read!=cur.getCount())throw new DirectoryPending(false);
+            }
+            guard.run();
+            // A daily content probe covers providers with unreliable metadata.
+            exec("UPDATE tasks SET state='probe' WHERE seen=? AND state='ok' AND (stamp<=0 OR bytes<0) AND updated<?",batch,now-86400000L);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        generation=batch;
+        recent=writing;
+        ignored=skipped;
     }
     int count(String filter){
         try(Cursor cur=db.rawQuery("SELECT COUNT(*) FROM tasks WHERE seen=? AND "+filter,new String[]{""+generation})){

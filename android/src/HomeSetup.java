@@ -8,6 +8,7 @@ import android.widget.*;
 import org.json.JSONObject;
 
 final class HomeSetup {
+    static final int PICK=73,REAUTHORIZE=74;
     final Review ui;
     final SharedPreferences p;
     String code,network;
@@ -51,12 +52,17 @@ final class HomeSetup {
         if(BackupJob.enabled(ui)){
             boolean paused=p.getBoolean("paused",false);
             boolean any=p.getBoolean("trusted",false);
-            ui.state(paused?"已暂停":any?"已开启  ·  仅限已配对电脑":"已开启  ·  仅限指定 Wi-Fi");
+            boolean granted=BackupJob.hasReadGrant(ui,Uri.parse(p.getString("tree","")));
+            ui.state(!granted?"需恢复目录授权":paused?"已暂停":any?"已开启  ·  仅限已配对电脑":"已开启  ·  仅限指定 Wi-Fi");
             view.addView(ui.text(any?"可信电脑 · 任意 Wi-Fi":p.getString("ssid",""),22,ui.INK));
             text("电脑  "+p.getString("ip","")+"\n目录  "+p.getString("folder",""));
+            if(!granted){
+                text("请重新选择上面的原备份目录。配对和备份进度会保留。"+(paused?"授权后仍保持暂停。":"授权后将自动继续。"));
+                btn("重新授权原备份目录",true,()->chooseDirectory(REAUTHORIZE));
+            }
             status=ui.text("",15,ui.MINT);view.addView(status);refresh.run();
             if(!any&&(!BackupJob.precise(ui)||!BackupJob.background(ui)))btn("检查位置权限",true,this::settings);
-            if(!paused){
+            if(!paused&&granted){
                 btn("立即检查增量",true,()->{
                     if(!any&&!p.getString("ssid","").equals(BackupJob.wifi(ui))||BackupJob.wireless(ui)==null){ui.toast("请连接指定 Wi-Fi 并开启系统位置");return;}
                     BackupJob.manual(ui);ui.toast("已请求系统调度");
@@ -67,8 +73,9 @@ final class HomeSetup {
                 btn("补传缺失与失败项",false,()->new AlertDialog.Builder(ui).setTitle("重新发送缺失与失败项？")
                     .setMessage("已移出电脑接收目录的照片也可能重新保存。已有同名文件不会被覆盖。")
                     .setPositiveButton("确认补传",(d,w)->request("repair")).setNegativeButton("取消",null).show());
-                btn("暂停自动备份",false,()->{BackupJob.stop(ui,false);show();});
-            }else btn("继续自动备份",true,()->{if(!BackupJob.start(ui))ui.toast("系统未能安排任务");show();});
+            }
+            if(!paused)btn("暂停自动备份",false,()->{BackupJob.stop(ui,false);show();});
+            else if(granted)btn("继续自动备份",true,()->{if(!BackupJob.start(ui))ui.toast("系统未能安排任务");show();});
             btn("查看脱敏诊断",false,this::diagnostics);
             toggle("charging","仅在充电时备份",false);
             toggle("protect","低电量暂停",true);
@@ -111,26 +118,48 @@ final class HomeSetup {
         }
         text("请选择本机 DCIM 下的相机目录。仅备份当前层的照片，含拍摄信息。手机删除照片不会删除电脑副本。");
         if(tree!=null)text("已选  "+DocumentsContract.getTreeDocumentId(tree));
-        btn(tree==null?"选择备份文件夹":"重新选择目录",tree==null,()->{
+        btn(tree==null?"选择备份文件夹":"重新选择目录",tree==null,()->chooseDirectory(PICK));
+        if(tree!=null)btn("确认并开启自动备份",true,this::enable);
+    }
+    void chooseDirectory(int request){
+        try{
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             i.putExtra(Intent.EXTRA_LOCAL_ONLY,true);
-            try{ui.startActivityForResult(i,73);}catch(Exception e){ui.toast("未找到系统文件选择器");}
-        });
-        if(tree!=null)btn("确认并开启自动备份",true,this::enable);
+            if(request==REAUTHORIZE){
+                Uri saved=Uri.parse(p.getString("tree",""));
+                i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUriUsingTree(saved,DocumentsContract.getTreeDocumentId(saved)));
+            }
+            ui.startActivityForResult(i,request);
+        }catch(Exception e){ui.toast("未能打开系统文件选择器");}
+    }
+    void reauthorize(Uri selected){
+        if(!BackupJob.enabled(ui)||selected==null)return;
+        if(!selected.toString().equals(p.getString("tree",""))||RestoreFiles.reserved(ui,selected)){
+            ui.toast("所选目录与原备份目录不符，未更改授权");
+            return;
+        }
+        try{
+            ui.getContentResolver().takePersistableUriPermission(selected,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if(!BackupJob.hasReadGrant(ui,selected))throw new SecurityException();
+        }catch(Exception e){ui.toast("未能保存读取授权，请检查目录是否可用");return;}
+        if(!p.getBoolean("paused",false)){
+            p.edit().putString("status","目录授权已恢复 · 等待检查").apply();
+            BackupJob.restore(ui);
+            BackupJob.now(ui);
+        }
+        ui.toast("已恢复目录读取授权");
+        show();
     }
     void diagnostics(){
         android.app.job.JobScheduler jobs=ui.getSystemService(android.app.job.JobScheduler.class);
-        boolean treeGranted=false;
-        for(UriPermission grant:ui.getContentResolver().getPersistedUriPermissions()){
-            if(grant.isReadPermission()&&grant.getUri().toString().equals(p.getString("tree","")))treeGranted=true;
-        }
+        boolean treeGranted=BackupJob.hasReadGrant(ui,Uri.parse(p.getString("tree","")));
         boolean trusted=p.getBoolean("trusted",false);
         String location=trusted?"无需位置权限":BackupJob.precise(ui)&&BackupJob.background(ui)?"位置已授权":"请检查精确及后台位置权限";
         long delay=p.getLong("nextDelay",0);
         String once=jobs.getPendingJob(BackupJob.MANUAL)!=null?"手动检查已安排":
             jobs.getPendingJob(BackupJob.ONCE)==null?"无":delay>0?"已安排，最短延时 "+delay/1000+" 秒":"已安排";
-        String diagnostic="拾帧 0.9.6-r4 · Android API "+Build.VERSION.SDK_INT+
+        String diagnostic="拾帧 0.9.6-r7 · Android API "+Build.VERSION.SDK_INT+
             "\n周期任务  "+(jobs.getPendingJob(BackupJob.PERIOD)==null?"未安排":"已安排")+
             "\n单次任务  "+once+
             "\nWi-Fi  "+(BackupJob.wireless(ui)==null?"不可用":"已连接")+
@@ -142,6 +171,7 @@ final class HomeSetup {
             "\n上次保存  "+p.getString("lastSaved","—")+"\n上次核对  "+p.getString("lastAudit","—")+
             "\n\n最近事件\n"+p.getString("events","暂无记录");
         new AlertDialog.Builder(ui).setTitle("本机诊断 · 无文件名和地址").setMessage(diagnostic)
+            .setNeutralButton("重新授权",(d,w)->chooseDirectory(REAUTHORIZE))
             .setPositiveButton("复制",(d,w)->{
                 ui.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("拾帧诊断",diagnostic));
                 ui.toast("已复制诊断信息");

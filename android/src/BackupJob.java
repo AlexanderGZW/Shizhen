@@ -41,6 +41,12 @@ public final class BackupJob extends JobService {
     }
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("home07",MODE_PRIVATE);}
     static boolean enabled(Context c){return prefs(c).contains("secret");}
+    static boolean hasReadGrant(Context c,Uri tree){
+        for(UriPermission grant:c.getContentResolver().getPersistedUriPermissions()){
+            if(grant.isReadPermission()&&grant.getUri().equals(tree))return true;
+        }
+        return false;
+    }
     static boolean allowed(Context c,String suffix){return c.checkSelfPermission("android.permission."+suffix)==0;}
     static boolean precise(Context c){return allowed(c,"ACCESS_FINE_LOCATION");}
     static boolean background(Context c){return Build.VERSION.SDK_INT<29||allowed(c,"ACCESS_BACKGROUND_LOCATION");}
@@ -111,18 +117,26 @@ public final class BackupJob extends JobService {
         setNotification(job,MANUAL,notification,JOB_END_NOTIFICATION_POLICY_REMOVE);
     }
     static boolean plan(Context c,int id){return plan(c,id,0);}
+    static JobInfo jobInfo(Context c,int id,long delay){
+        JobInfo.Builder b=new JobInfo.Builder(id,new ComponentName(c,BackupJob.class));
+        if(Build.VERSION.SDK_INT>=28)b.setRequiredNetwork(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build());
+        else b.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+        b.setRequiresCharging(prefs(c).getBoolean("charging",false));
+        b.setRequiresBatteryNotLow(prefs(c).getBoolean("protect",true));
+        if(id==MANUAL&&Build.VERSION.SDK_INT>=34)b.setUserInitiated(true);
+        else if(id==PERIOD)b.setPeriodic(15*60000L).setPersisted(true);
+        else{
+            // Keep a delayed retry or continuation across a device reboot.
+            // No credentials or file metadata are attached to a system job.
+            b.setBackoffCriteria(60000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).setMinimumLatency(delay);
+            if(id==ONCE&&delay>0)b.setPersisted(true);
+        }
+        return b.build();
+    }
     static boolean plan(Context c,int id,long delay){
         try{
             JobScheduler js=c.getSystemService(JobScheduler.class);
-            JobInfo.Builder b=new JobInfo.Builder(id,new ComponentName(c,BackupJob.class));
-            if(Build.VERSION.SDK_INT>=28)b.setRequiredNetwork(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build());
-            else b.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
-            b.setRequiresCharging(prefs(c).getBoolean("charging",false));
-            b.setRequiresBatteryNotLow(prefs(c).getBoolean("protect",true));
-            if(id==MANUAL&&Build.VERSION.SDK_INT>=34)b.setUserInitiated(true);
-            else if(id==PERIOD)b.setPeriodic(15*60000L).setPersisted(true);
-            else b.setBackoffCriteria(60000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).setMinimumLatency(delay);
-            return js.schedule(b.build())==JobScheduler.RESULT_SUCCESS;
+            return js.schedule(jobInfo(c,id,delay))==JobScheduler.RESULT_SUCCESS;
         }catch(Exception e){return false;}
     }
     static synchronized void restore(Context c){
@@ -327,17 +341,17 @@ public final class BackupJob extends JobService {
                 guard();
                 try{link=unlock(p.getString("secret",""));}catch(Exception e){return unavailable("配对信息失效","无法读取配对信息，请重新配对",false);}
                 Uri tree=Uri.parse(p.getString("tree",""));
+                // A resumed batch can skip enumeration, but never the grant.
+                if(!hasReadGrant(c,tree))
+                    return unavailable("目录授权失效","目录授权已失效，请重新授权原备份目录",false);
                 status("正在检查相机目录");
                 try(Ledger l=new Ledger(c,Base64.getEncoder().encodeToString(link.pin))){
                     long continuation=p.getLong("continuation",0);
                     boolean auditing=p.getBoolean("audit",false);
                     boolean repair=!auditing&&p.getBoolean("repair",false);
                     boolean checking=BackupPolicy.checkOnly(auditing,p.getBoolean("checking",false),repair);
-                    if(continuation!=0&&!auditing&&!repair){
-                        l.generation=continuation;
-                        if(l.count("1")==0)l.scan(tree,this::guard,checking);
-                    }
-                    else l.scan(tree,this::guard,checking);
+                    if(continuation!=0&&!auditing&&!repair)l.generation=continuation;
+                    if(l.generation==0||l.count("1")==0)l.scan(tree,this::guard,checking,repair);
                     guard();
                     if(auditing){
                         l.exec(Ledger.AUDIT,l.generation);
@@ -437,6 +451,11 @@ public final class BackupJob extends JobService {
                     }
                 }
             }catch(Halt e){return unavailable(more?"已保存批次进度":"运行条件变化",more?"已暂停 · 等待下次自动续传":"网络或电量条件变化 · 等待恢复",!more);}
+            catch(Ledger.DirectoryPending e){
+                return e.writing
+                    ?unavailable("照片正在写入","等待照片写入完成 · 已保留请求，稍后重试",true)
+                    :unavailable("目录尚未就绪","未能完整读取目录 · 已保留上次进度，稍后重试",true);
+            }
             catch(FileNotFoundException|SecurityException e){return unavailable("目录不可访问","无法访问目录或权限失效，请检查授权",false);}
             catch(javax.net.ssl.SSLHandshakeException e){return unavailable("证书验证失败","电脑证书验证失败，请核对时间和配对",false);}
             catch(android.database.SQLException e){return unavailable("本地记录异常","手机备份记录写入失败，请检查可用空间",false);}

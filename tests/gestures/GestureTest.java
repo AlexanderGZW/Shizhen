@@ -15,7 +15,12 @@ public final class GestureTest extends Instrumentation {
     Gallery gallery;
     long down;
     final StringBuilder failures=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    boolean prepare;
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);
+        prepare=args!=null&&"prepare".equals(args.getString("directory"));
+        start();
+    }
     <T> T main(Callable<T> body)throws Exception{
         FutureTask<T> task=new FutureTask<>(body);
         runOnMainSync(task);
@@ -27,6 +32,13 @@ public final class GestureTest extends Instrumentation {
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
+            if(prepare){
+                DirectoryCheck.prepare(getTargetContext());
+                result.putString("stream","PASS | directory interrupted at row 300");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            DirectoryCheck.verify(getTargetContext());
             ui=(Review)startActivitySync(new Intent().setClassName(getTargetContext(),Review.class.getName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main(()->{
@@ -45,7 +57,7 @@ public final class GestureTest extends Instrumentation {
             editCheck();
             if(failures.length()>0)throw new AssertionError(failures.toString());
             BackupQueueCheck.run(getTargetContext());
-            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures and backup retries");
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart and incomplete listings");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));

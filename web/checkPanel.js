@@ -1,4 +1,5 @@
-import { assessmentSet, assessmentReport, inspectOriginal } from './assessment.js';
+import { assessmentSet, assessmentReport } from './assessment.js';
+import { inspectOriginal } from './original.js';
 import { db } from './library.js';
 
 const percent = n => n == null ? '—' : (n * 100).toFixed(1) + '%';

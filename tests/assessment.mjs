@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { assessmentSet, assessmentReport, inspectOriginal } from '../web/assessment.js';
+import { assessmentSet, assessmentReport } from '../web/assessment.js';
+import { inspectOriginal, viewOriginal } from '../web/original.js';
 
 const make = (i, extra = {}) => ({
   id: 'local-personal-' + i, name: 'private.jpg', path: 'private/folder',
@@ -32,11 +33,11 @@ assert.equal(partial.labeled, 1);
 const saved = globalThis.fetch;
 try {
   const p = make(0, { raw: true });
-  function mock(hash, info, status = 200) {
+  function mock(hash, info, status = 200, query = 'inspect=1') {
     const headers = { 'X-Source-Hash': hash };
     if (info) headers['X-Frame-Info'] = btoa(JSON.stringify(info));
     globalThis.fetch = async (url, options) => {
-      assert.equal(url, './media/' + p.id + '?inspect=1');
+      assert.equal(url, './media/' + p.id + '?' + query);
       assert.equal(options.cache, 'no-store');
       return new Response('data', { status, headers });
     };
@@ -53,5 +54,20 @@ try {
     mock(p.hash, { integrity: 'checked' }, status);
     await assert.rejects(inspectOriginal(p));
   }
+  const preview = { ...p, preview: true, embedded: true };
+  mock(p.hash, { integrity: 'preview', preview: true }, 200, 'left=12');
+  await assert.rejects(viewOriginal(p, 'left', 12), /预览/);
+  assert.equal((await viewOriginal(preview, 'left', 12)).size, 4);
+  mock(p.hash, { integrity: 'preview', preview: true });
+  await assert.rejects(inspectOriginal(preview), /预览/);
+  mock(make(1).hash, null, 200, 'right=13');
+  await assert.rejects(viewOriginal(make(0), 'right', 13), { recheck: true });
+  mock(p.hash, null, 409, 'right=13');
+  await assert.rejects(viewOriginal(p, 'right', 13), { recheck: false });
+  mock(p.hash, null, 422, 'right=13');
+  await assert.rejects(viewOriginal(p, 'right', 13), { recheck: true });
+  mock(p.hash, null, 200, 'right=14');
+  await assert.rejects(viewOriginal(p, 'right', 14), /解码/);
+  assert.equal((await viewOriginal(make(0), 'right', 14)).size, 4);
 } finally { globalThis.fetch = saved; }
 console.log('PASS | independent blink/focus labels, duplicate and unknown filtering, aggregate privacy, stale/preview refusal');

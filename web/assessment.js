@@ -35,24 +35,9 @@ export function assessmentReport(set, labels) {
   }
   // Explicit allowlist. No per-photo data, timestamps or identifiers.
   return {
-    schema: 'shizhen-assessment-1', version: '0.9.6-r5',
+    schema: 'shizhen-assessment-1', version: '0.9.6-r6',
     originals: set.hashes.length, duplicateFiles: set.duplicates, excludedFiles: set.excluded,
     labeled: set.hashes.reduce((n, hash) => n + Number(labels.has(hash)), 0),
     blink: measure('blink'), blur: measure('blur'),
   };
-}
-
-export async function inspectOriginal(photo, signal) {
-  const response = await fetch('./media/' + encodeURIComponent(photo.id) + '?inspect=1', { cache: 'no-store', signal });
-  if (response.status === 409) throw Error('原片已变化，请重新导入');
-  if (!response.ok) throw Error('无法读取完整原片，请检查文件和连接');
-  if (response.headers.get('X-Source-Hash') !== photo.hash) throw Error('原片内容与上次分析不一致，请重新导入');
-  const header = response.headers.get('X-Frame-Info');
-  if (header) {
-    const info = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header), c => c.charCodeAt(0))));
-    if (info.preview || info.integrity !== 'checked') throw Error('仅有预览，无法标注');
-  } else if (photo.raw || photo.detectedFormat === 'HEIC' || /\.(heic|heif|hif)$/i.test(photo.name)) {
-    throw Error('缺少完整解码记录，无法标注');
-  }
-  return response.blob();
 }

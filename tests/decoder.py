@@ -2,11 +2,12 @@
 
 python tests/decoder.py <path/to/Decoder.exe> <WorkBuddy test-materials> [additional fixtures]
 The optional folder can contain Canon-40D.CR2, Nikon.NEF and 7317.dng.
-All corrupted variants are constructed in memory.
+Corruption tests use memory or isolated temporary copies.
 """
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -77,6 +78,21 @@ class Check {
         print("PASS |", len(samples), "JPEG originals, truncated copies and invalid markers")
 
 
+def host_tests(decoder, fixtures):
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy2(decoder, Path(tmp) / "Decoder.exe")
+        for dll in decoder.parent.glob("Magick*.dll"):
+            shutil.copy2(dll, tmp)
+        host = Path(tmp) / "Host.exe"
+        subprocess.run([str(csc), "/nologo", "/platform:x64", "/r:System.Web.Extensions.dll", "/out:" + str(host),
+                        str(ROOT / "windows/Originals.cs"), str(ROOT / "windows/ContainerIntegrity.cs"),
+                        str(ROOT / "tests/OriginalsTest.cs")], check=True)
+        subprocess.run([str(host), str(fixtures / "IMG_5195.HEIC"),
+                        str(fixtures / "a0001-jmac_DSC1459.dng"), str(next((ROOT / "web/sample").glob("*.jpg")))],
+                       check=True, timeout=120)
+
+
 def main():
     jpeg_tests()
     if sys.argv[1:] == ["--jpeg-only"]:
@@ -87,6 +103,7 @@ def main():
     heic = (fixtures / "IMG_5195.HEIC").read_bytes()
     dng = (fixtures / "a0001-jmac_DSC1459.dng").read_bytes()
     require(len(heic) == 833284 and len(dng) == 5248022, "unexpected regression fixtures")
+    host_tests(exe, fixtures)
     decode(exe, "HEIC original", False, heic, True, (2566, 3313))
     decode(exe, "HEIC 400000", False, heic[:400000], False)
     decode(exe, "HEIC missing final byte", False, heic[:-1], False)

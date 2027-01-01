@@ -108,7 +108,7 @@ namespace Shizhen {
     }
     public MainWindow(){
       registry=Path.Combine(user,"sources.json");
-      Text="拾帧 0.9.6-r5  ·  本地智能选片";
+      Text="拾帧 0.9.6-r6  ·  本地智能选片";
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
       BackColor=Color.FromArgb(20,22,23);
       StartPosition=FormStartPosition.CenterScreen;
@@ -123,7 +123,7 @@ namespace Shizhen {
         try{
           Directory.CreateDirectory(user);
           catalog=await Task.Run(()=>new Catalog(user,registry));
-          FormClosed+=delegate{DisposeResident();homeTimer.Stop();HomeClose();if(sharing!=null)sharing.Dispose();Originals.Release();catalog.Dispose();};
+          FormClosed+=delegate{ResetViews();DisposeResident();homeTimer.Stop();HomeClose();if(sharing!=null)sharing.Dispose();Originals.Release();catalog.Dispose();};
           var options=new CoreWebView2EnvironmentOptions("--disable-background-networking --disable-component-update --disable-sync");
           var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(user,"View"),options);
           await view.EnsureCoreWebView2Async(env);
@@ -166,6 +166,13 @@ namespace Shizhen {
       return core.Environment.CreateWebResourceResponse(data,code,code==200?"OK":"Unavailable",
           "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: "+type);
     }
+    readonly ViewLane[] panes={new ViewLane(),new ViewLane()};
+    void ResetViews(){
+      for(int i=0;i<panes.Length;i++){
+        panes[i].CancelThrough(long.MaxValue);
+        panes[i]=new ViewLane();
+      }
+    }
     // Only read files previously granted through a picker or a drop. No general path API.
     async void Resource(object sender,CoreWebView2WebResourceRequestedEventArgs ev){
       string uri=ev.Request.Uri;
@@ -193,10 +200,22 @@ namespace Shizhen {
         ev.Response=Response(null,404,"text/plain");return;
       }
       bool head=url.Query=="?head=1",scan=url.Query=="?scan=1",small=scan||url.Query=="?fresh=1";
+      ViewLane lane=null;
+      System.Threading.CancellationTokenSource request=null;
+      if(url.Query.StartsWith("?left=",StringComparison.Ordinal)||url.Query.StartsWith("?right=",StringComparison.Ordinal)){
+        long sequence;
+        lane=panes[url.Query[1]=='l'?0:1];
+        if(!long.TryParse(url.Query.Substring(url.Query.IndexOf('=')+1),out sequence)||(request=lane.Begin(sequence))==null){
+          ev.Response=Response(null,409,"text/plain");return;
+        }
+      }
       var task=ev.GetDeferral();
       try{
         bool inspect=url.Query=="?inspect=1";
-        Frame result=await Task.Run(()=>Originals.Read(item,head,Mime(item.path),small,scan?new Func<string,bool>(catalog.Cached):null,inspect));
+        var cancel=request==null?System.Threading.CancellationToken.None:request.Token;
+        Frame result=await Task.Run(()=>Originals.Read(item,head,Mime(item.path),small,
+          scan?new Func<string,bool>(catalog.Cached):null,inspect,cancel),cancel);
+        cancel.ThrowIfCancellationRequested();
         if(!IsDisposed){
           if(result==null){ev.Response=Response(null,409,"text/plain");return;}
           var resp=Response(new MemoryStream(result.bytes,false),200,result.type);
@@ -205,10 +224,14 @@ namespace Shizhen {
           if(result.reuse)resp.Headers.AppendHeader("X-Reuse","1");
           ev.Response=resp;
         }
+      }catch(OperationCanceledException){if(!IsDisposed)ev.Response=Response(null,409,"text/plain");
       }catch(InvalidDataException){if(!IsDisposed)ev.Response=Response(null,422,"text/plain");
       }catch(IOException){if(!IsDisposed)ev.Response=Response(null,503,"text/plain");
       }catch{if(!IsDisposed)ev.Response=Response(null,404,"text/plain");}
-      finally{if(!IsDisposed)task.Complete();}
+      finally{
+        if(request!=null)lane.Finish(request);
+        if(!IsDisposed)task.Complete();
+      }
     }
     void Send(object msg){if(!IsDisposed)core.PostWebMessageAsJson(Json().Serialize(msg));}
     bool canceled;
@@ -272,8 +295,15 @@ namespace Shizhen {
         var data=Json().Deserialize<Dictionary<string,string>>(ev.WebMessageAsJson);
         switch(data["cmd"]){
           case "ready":
+            ResetViews();
             if(args.Length>0)await Import(args);
             break;
+          case "viewStop":{
+            long sequence;
+            if(long.TryParse(data["sequence"],out sequence))
+              panes[data["pane"]=="right"?1:0].CancelThrough(sequence);
+            break;
+          }
           case "drop":
             var paths=ev.AdditionalObjects.OfType<CoreWebView2File>().Select(o=>o.Path).Where(p=>!String.IsNullOrEmpty(p)).ToArray();
             if(paths.Length==0)Send(new{type="error",message="未取得路径，请使用「导入照片」选择文件夹。"});

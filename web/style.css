@@ -956,6 +956,12 @@ progress {
 .preview {
   top: auto;
   bottom: 15px;
+  max-width: calc(100% - 30px);
+}
+.preview button {
+  pointer-events: auto;
+  margin-left: 10px;
+  text-decoration: underline;
 }
 .markbar {
   padding: 0 24px;

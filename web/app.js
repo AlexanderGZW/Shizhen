@@ -1,5 +1,6 @@
 import { virtualAlbum } from './virtual.js';
 import { checkPanel } from './checkPanel.js';
+import { viewOriginal, OriginalError } from './original.js';
 let virtualGrid;
 import qrcode from './lib/qrcode.js';
 import glyphs from './icons.js';
@@ -455,6 +456,7 @@ function show(p, compare = false, preserve = false) {
   drawViewer();
 }
 function closeViewer() {
+  releasePanes();
   focus = null;
   queue = [];
   pair = [];
@@ -512,14 +514,14 @@ function details(p) {
     <div class="hint">${icon('ShieldCheck', 15)} 剔除只做标记，原片始终保留</div>`;
 }
 function pane(p) {
-  const src = p.fail ? '' : p.preview && !p.embedded ? tag(p) : source(p);
   return `<div class="pane ${focus === p ? 'focus' : ''}" data-pane="${p.id}">
-    <div class="canvas">${src ? `<img class="full" draggable="false" src="${src}">${p.raw && !p.preview ? '<div class="decoding">正在解码 RAW 原片…</div>' : ''}` : pic(p)}</div>
+    <div class="canvas">${p.fail ? pic(p) : '<img class="full" draggable="false">'}</div>
     ${mode === 'pair' ? `<div class="paneinfo">${badge(p)}${esc(p.name)} ${p.best ? '<em>建议保留</em>' : ''}</div>` : ''}
     ${p.preview ? '<span class="preview">预览图</span>' : ''}
   </div>`;
 }
 function drawViewer() {
+  releasePanes();
   let p = focus,
     dual = mode === 'pair';
   viewer.innerHTML = `<div class="viewhead"><div class="line">${btn('exit', '返回', 'ArrowLeft', 'btn ghost')}<span class="divider"></span>
@@ -538,22 +540,71 @@ function drawViewer() {
   sync();
   refreshMarks();
 }
-function bindOriginal(el) {
+const paneRequests = [null, null];
+let viewSequence = 0;
+function releasePane(slot) {
+  const active = paneRequests[slot];
+  if (!active) return;
+  paneRequests[slot] = null;
+  active.controller.abort();
+  if (active.url) URL.revokeObjectURL(active.url);
+}
+function releasePanes() {
+  releasePane(0);
+  releasePane(1);
+}
+async function bindOriginal(el, slot) {
   const img = el.querySelector('.full');
   if (!img) return;
   const q = lookup(el.dataset.pane);
-  img.onerror = () => {
-    if (!el.isConnected) return;
-    img.onerror = null;
-    img.parentElement?.querySelector('.decoding')?.remove();
-    img.src = tag(q);
-    el.insertAdjacentHTML('beforeend', '<span class="preview">原图不可用 · 已显示缓存缩略图</span>');
+  const thumbnail = tag(q);
+  const label = (message, recheck = false) => {
+    if (!el.querySelector('.preview')) el.insertAdjacentHTML('beforeend', '<span class="preview"></span>');
+    const badge = el.querySelector('.preview');
+    badge.textContent = message;
+    if (recheck) badge.insertAdjacentHTML('beforeend', btn('full', '重新核验这张', '', 'link',
+      `data-id="${q.id}" title="重新读取并分析这张原片，内容变更时会重置原来的选片标记"`));
   };
+  const fallback = (message, recheck) => {
+    if (!el.isConnected) return;
+    img.parentElement?.querySelector('.decoding')?.remove();
+    label(message + ' · 仅显示缓存缩略图', recheck);
+    img.onerror = () => label(message + ' · 缩略图不可用', recheck);
+    img.src = thumbnail;
+  };
+  img.onerror = () => fallback('原图不可用');
   img.onload = () => {
     if (!el.isConnected) return;
     img.parentElement?.querySelector('.decoding')?.remove();
     if (q === focus && $('face')?.querySelector('img')) $('face').querySelector('img').src = img.src;
   };
+  if (q.sample != null || (q.preview && !q.embedded)) {
+    img.onerror = () => label('预览图不可用');
+    img.src = thumbnail;
+    return;
+  }
+  // A single object URL serves both the zoom pane and the face crop.
+  // Moving one side of a comparison leaves the other side's request alive.
+  const pane = slot ? 'right' : 'left', sequence = ++viewSequence;
+  const controller = new AbortController();
+  const active = paneRequests[slot] = { controller };
+  const current = () => paneRequests[slot] === active && el.isConnected;
+  const stop = () => send('viewStop', { pane, sequence: String(sequence) });
+  controller.signal.addEventListener('abort', stop);
+  const timer = setTimeout(() => controller.abort(), 150000);
+  img.parentElement.insertAdjacentHTML('beforeend', '<div class="decoding">正在核对原片…</div>');
+  try {
+    const blob = await viewOriginal(q, pane, sequence, controller.signal);
+    if (current()) img.src = active.url = URL.createObjectURL(blob);
+  } catch (error) {
+    if (current()) {
+      if (error instanceof OriginalError) fallback(error.message, error.recheck);
+      else fallback('原片读取失败，请重试');
+    }
+  } finally {
+    clearTimeout(timer);
+    controller.signal.removeEventListener('abort', stop);
+  }
 }
 function refreshMarks() {
   const p = focus;
@@ -583,8 +634,9 @@ function moveTo(p) {
       // Keep the other pane mounted, including any in-flight RAW decode.
       pair[slot] = p;
       const workspace = viewer.querySelector('.dual');
+      releasePane(slot);
       workspace.children[slot].outerHTML = pane(p);
-      bindOriginal(workspace.children[slot]);
+      bindOriginal(workspace.children[slot], slot);
       sync();
     }
     refreshMarks();
@@ -1443,7 +1495,7 @@ function prefs() {
     ${pending ? '<p>完成扫描后可整理缓存。</p>' : btn('compact', '整理缓存与数据库', 'HardDrive', 'btn wide')}
     <p>释放空闲空间和解码缓存，保留使用中的缩略图和选片记录。</p>
     <h3>快捷键</h3><p>← / → 切换照片　1 入选　2 复核　3 剔除<br>滚轮缩放，拖动平移，双击切换倍率。Ctrl + Z 撤销。</p>
-    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r5</div>`,
+    <div class="tip">${icon('ShieldCheck', 16)} 本机处理 · 拾帧 Windows 试用版 0.9.6-r6</div>`,
     btn('about', '关于与许可', 'Info', 'link') + btn('savePref', '保存', '', 'btn prime'),
   );
 }
@@ -1565,7 +1617,8 @@ document.addEventListener('click', async (e) => {
     case 'face': {
       faceIdx = (faceIdx + 1) % focus.faces.length;
       $('face').innerHTML = faceCrop(focus);
-      $('face').querySelector('img').src = viewer.querySelector('.full').src;
+      const src = viewer.querySelector('.full')?.src;
+      if (src) $('face').querySelector('img').src = src;
       break;
     }
     case 'favorite':
@@ -1609,7 +1662,7 @@ document.addEventListener('click', async (e) => {
       );
       break;
     case 'full':
-      await runAnalysis([focus], false, album, titleOf(album), true);
+      await runAnalysis([id ? lookup(id) : focus], false, album, titleOf(album), true);
       break;
     case 'checkFiles':
       if (!subset.length) return notify('当前筛选没有待核验的照片');

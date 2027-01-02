@@ -24,7 +24,7 @@ $java=Join-Path $Jdk bin\java.exe
 $sources=(Get-ChildItem "$android\src\*.java").FullName
 & "$Tools\aapt2.exe" link -I $Platform --manifest "$PSScriptRoot\AndroidManifest.xml" -o "$work\test.apk"
 Assert-GestureStep 'manifest'
-& "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$work\classes" @sources "$PSScriptRoot\GestureTest.java" "$PSScriptRoot\BackupQueueCheck.java" "$PSScriptRoot\DirectoryCheck.java" "$PSScriptRoot\ReviewCheck.java" "$PSScriptRoot\RestoreCheck.java" "$PSScriptRoot\JourneyCheck.java"
+& "$Jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$Platform;$core" -d "$work\classes" @sources "$PSScriptRoot\GestureTest.java" "$PSScriptRoot\BackupQueueCheck.java" "$PSScriptRoot\DirectoryCheck.java" "$PSScriptRoot\ReviewCheck.java" "$PSScriptRoot\WantedCheck.java" "$PSScriptRoot\RestoreCheck.java" "$PSScriptRoot\JourneyCheck.java"
 Assert-GestureStep 'javac'
 & "$Jdk\bin\jar.exe" cf "$work\app.jar" -C "$work\classes" .
 Assert-GestureStep 'classes'
@@ -55,6 +55,7 @@ try{
         !($result -match 'PASS \| Android restore directory') -or !($result -match 'PASS \| Android travel pins') -or
         !($result -match 'PASS \| Android travel identity') -or
         !($result -match 'PASS \| Android idle backup sample') -or
+        !($result -match 'PASS \| Android restore request pages') -or
         !($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Android instrumentation assertions failed'}
 }finally{
     & $Adb -s $Serial uninstall $package

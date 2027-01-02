@@ -63,6 +63,14 @@ async function checkReviewUI() {
   await submit('gallery');
   await mobile();
   click('dialog [data-a=restorePanel]');
+  const restoreScope = get('#restoreScope');
+  restoreScope.value = 'all';
+  restoreScope.dispatchEvent(new Event('change', { bubbles: true }));
+  check(get('#scopeNote').textContent.includes('以外的 2 张') &&
+    get('#scopeNote').textContent.includes('3 张照片包含 2 份不同内容'), 'restore copy or scope notice missing');
+  restoreScope.value = 'scope';
+  restoreScope.dispatchEvent(new Event('change', { bubbles: true }));
+  check(get('#scopeNote').hidden, 'restore stale duplicate count');
   await submit('grantRestore');
   search('b.jpg');
   click('#header [data-a=export]');

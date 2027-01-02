@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.*;
+import java.util.HashSet;
 import java.util.Locale;
 
 // One database per app. A new pairing resets the previous device's ledger.
@@ -70,17 +71,21 @@ final class Ledger implements AutoCloseable {
                 ||extras.get(DocumentsContract.EXTRA_ERROR)!=null))
             throw new DirectoryPending(false);
     }
-    private boolean inRequestedScope(String uri,boolean auditing){
+    private static String requestedStates(boolean auditing){
         // Match AUDIT and REPAIR. A newly captured photo has no previous
         // copy to verify and must not block a check of already saved photos.
-        String states=auditing?"('ok','missing','probe','audit')":"('missing','error','retry')";
-        try(Cursor c=db.rawQuery("SELECT 1 FROM tasks WHERE uri=? AND state IN "+states,new String[]{uri})){
+        return auditing?"('ok','missing','probe','audit')":"('missing','error','retry')";
+    }
+    private boolean inRequestedScope(String uri,boolean auditing){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM tasks WHERE uri=? AND state IN "+requestedStates(auditing),new String[]{uri})){
             return c.moveToFirst();
         }
     }
     void scan(Uri tree,Runnable guard,boolean auditing,boolean repair)throws Exception{
-        long now=System.currentTimeMillis(),batch=now;
+        long now=System.currentTimeMillis(),batch=now,previous=0;
         int skipped=0,writing=0;
+        HashSet<String> incomplete=new HashSet<>(),withoutId=new HashSet<>();
+        boolean unidentified=false;
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
         String[] projection={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE};
         // A continuation can refer to the previous snapshot across process
@@ -89,7 +94,8 @@ final class Ledger implements AutoCloseable {
         db.beginTransaction();
         try{
             try(Cursor prior=db.rawQuery("SELECT MAX(seen) FROM tasks",null)){
-                if(prior.moveToFirst()&&!prior.isNull(0))batch=Math.max(now,prior.getLong(0)+1);
+                if(prior.moveToFirst()&&!prior.isNull(0))previous=prior.getLong(0);
+                batch=Math.max(now,previous+1);
             }
             try(Cursor cur=app.getContentResolver().query(children,projection,null,null,null)){
                 checkListing(cur);
@@ -100,15 +106,33 @@ final class Ledger implements AutoCloseable {
                     if(Document.MIME_TYPE_DIR.equals(cur.getString(4)))continue;
                     String name=cur.getString(0);
                     long stamp=cur.isNull(2)?0:cur.getLong(2),size=cur.isNull(1)?-1:cur.getLong(1);
-                    if(name==null||name.startsWith(".")||name.lastIndexOf('.')<=0||!SendPhotos.ext.contains(name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT))||size>SendPhotos.MAX){skipped++;continue;}
-                    if(cur.isNull(3))throw new DirectoryPending(false);
-                    String uri=DocumentsContract.buildDocumentUriUsingTree(tree,cur.getString(3)).toString();
+                    boolean unnamed=name==null||name.trim().isEmpty();
+                    if(!unnamed&&(name.startsWith(".")||name.lastIndexOf('.')<=0||
+                            !SendPhotos.ext.contains(name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT))||size>SendPhotos.MAX)){
+                        skipped++;continue;
+                    }
+                    String id=cur.getString(3);
+                    if(id==null||id.isEmpty()){
+                        if(auditing||repair){
+                            if(unnamed)unidentified=true;
+                            else withoutId.add(name);
+                        }else if(!unnamed&&size!=0)throw new DirectoryPending(false);
+                        skipped++;continue;
+                    }
+                    String uri=DocumentsContract.buildDocumentUriUsingTree(tree,id).toString();
+                    if(unnamed){
+                        if(auditing||repair)incomplete.add(uri);
+                        skipped++;continue;
+                    }
                     if(stamp>0&&Math.abs(now-stamp)<8000){
                         if((auditing||repair)&&inRequestedScope(uri,auditing))throw new DirectoryPending(true);
                         writing++;
                         continue;
                     }
-                    if(size==0){skipped++;continue;}
+                    if(size==0){
+                        if(auditing||repair)incomplete.add(uri);
+                        skipped++;continue;
+                    }
                     exec(ADD,uri,name,size,stamp,batch);
                     exec(REFRESH,batch,name,uri);
                     exec(CHANGED,size,stamp,auditing?1:0,uri,size,stamp);
@@ -117,6 +141,18 @@ final class Ledger implements AutoCloseable {
                 if(read!=rows||read!=cur.getCount())throw new DirectoryPending(false);
             }
             guard.run();
+            // Resolve gaps once, after all valid rows have been seen. A name
+            // can veto a partial listing but can never authorize a transfer.
+            if(unidentified||!incomplete.isEmpty()||!withoutId.isEmpty()){
+                try(Cursor gaps=db.rawQuery("SELECT uri,name,seen FROM tasks WHERE seen<>? AND state IN "+
+                        requestedStates(auditing),new String[]{""+batch})){
+                    while(gaps.moveToNext()){
+                        guard.run();
+                        if(incomplete.contains(gaps.getString(0))||withoutId.contains(gaps.getString(1))||
+                                (unidentified&&gaps.getLong(2)==previous))throw new DirectoryPending(false);
+                    }
+                }
+            }
             // A daily content probe covers providers with unreliable metadata.
             exec("UPDATE tasks SET state='probe' WHERE seen=? AND state='ok' AND (stamp<=0 OR bytes<0) AND updated<?",batch,now-86400000L);
             db.setTransactionSuccessful();

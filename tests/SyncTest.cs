@@ -102,7 +102,8 @@ namespace Shizhen {
       using(var gallery=new SyncSession(catalog,port,only,new[]{identityLabel},(a,b,c)=>{},null,null,"album"))
       using(var trip=new SyncSession(catalog,port,ids,new[]{identityLabel+"/1/5",identityLabel+"/1/0",identityLabel+"/2/4"},
         (a,b,c)=>{},null,null,"trip","42"))
-      using(var restore=new SyncSession(catalog,port,new string[0],new string[0],(a,b,c)=>{},restore:catalog.RecoveryList(only,null)))
+      using(var restore=new SyncSession(catalog,port,new string[0],new string[0],(a,b,c)=>{},
+        restore:catalog.RecoveryList(new[]{ids[2],ids[0],ids[2]},null)))
       using(var test=Process.Start(pi)){
         test.StandardInput.WriteLine("identity16");
         test.StandardInput.WriteLine(gallery.code);
@@ -119,7 +120,10 @@ namespace Shizhen {
         Check(!data.Contains(ids[0])&&!data.Contains(hash.ToUpperInvariant())&&!data.Contains(hash.ToLowerInvariant())&&
           !data.Contains("digest")&&!data.Contains("generation")&&!recovery.Contains("generation")&&
           !(data+recovery).Contains(catalog.StoryLibrary())&&!(data+recovery).Contains("ShizhenSync-"),"private identity exposed");
-        var reference=js.Deserialize<Page>(recovery).items.Single().reference;
+        var entries=js.Deserialize<Page>(recovery).items;
+        Check(entries.Length==2&&entries[0].reference==rows[2].key&&entries[0].reference!=entries[1].reference,
+          "same-content photos lost their own references or authorization order");
+        var reference=entries[1].reference;
         Check(reference==rows[0].key&&rows[0].cluster==rows[1].cluster,"trip/restore identity mismatch");
         return new Identity{gallery=album.snapshot,trip=journey.snapshot,key=rows[0].key,restore=reference,
           cluster=rows[0].cluster,tag=rows[0].cacheTag,previewTag=rows[1].cacheTag,otherTag=rows[2].cacheTag,otherKey=rows[2].key};

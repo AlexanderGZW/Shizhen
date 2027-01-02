@@ -20,6 +20,7 @@ final class RestoreCheck extends ContentProvider {
     final Map<String,File> files=new LinkedHashMap<>();
     final List<String> failures=new ArrayList<>();
     String mode="ready";
+    String unreadable,revoked;
     int writes;
     boolean missingFolder,denyDelete,partIsDirectory;
     Context context;
@@ -50,7 +51,8 @@ final class RestoreCheck extends ContentProvider {
             for(Map.Entry<String,File> f:files.entrySet()){
                 String name=f.getKey();
                 String type=partIsDirectory&&name.endsWith(".part")?Document.MIME_TYPE_DIR:"image/jpeg";
-                add(rows,name,FOLDER+"/"+name,type,fault.equals("unknown")?null:f.getValue().length());
+                boolean unknown=fault.equals("unknown")||fault.equals("mixed")&&name.equals("copy.jpg");
+                add(rows,name,FOLDER+"/"+name,type,unknown?null:f.getValue().length());
             }
         }
         return rows;
@@ -64,6 +66,8 @@ final class RestoreCheck extends ContentProvider {
         return id.substring(id.lastIndexOf('/')+1);
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String access)throws FileNotFoundException{
+        if(name(uri).equals(revoked))throw new SecurityException();
+        if(name(uri).equals(unreadable))throw new FileNotFoundException();
         File f=files.get(name(uri));
         if(f==null)throw new FileNotFoundException();
         if(access.contains("w")){
@@ -166,8 +170,52 @@ final class RestoreCheck extends ContentProvider {
         mode="child-unknown";
         expect(open().contains(a,()->{}),"duplicated unknown-size original");
         mode="ready";
+        checkBusyCandidates(a,b);
         checkPublishing(a);
         if(!failures.isEmpty())throw new AssertionError(failures.toString());
+    }
+    void expectMatch(Destination target,Item item,String scenario)throws Exception{
+        try{expect(target.contains(item,()->{}),"missed duplicate "+scenario);}
+        catch(IOException ex){failures.add("unreadable candidate blocked duplicate "+scenario);}
+    }
+    void checkBusyCandidates(Item a,Item b)throws Exception{
+        int before=writes;
+        files.clear();
+        File first=addFile("busy.jpg",2);
+        addFile("copy.jpg",1);
+        for(String listing:new String[]{"ready","child-unknown","child-mixed"}){
+            mode=listing;
+            Destination target=open();
+            unreadable="busy.jpg";
+            expectMatch(target,a,listing);
+            for(int attempt=0;attempt<2;attempt++){
+                try{
+                    target.contains(b,()->{});
+                    failures.add("decided without reading candidate "+listing);
+                }catch(IOException expected){}
+            }
+            unreadable=null;
+            expectMatch(target,b,"after unlock "+listing);
+        }
+        mode="ready";
+        Destination indexed=open();
+        expect(indexed.contains(b,()->{}),"seed digest index");
+        unreadable="busy.jpg";
+        addFile("copy.jpg",2);
+        expectMatch(indexed,b,"previously indexed candidate");
+        unreadable=null;
+        revoked="busy.jpg";
+        try{open().contains(b,()->{});failures.add("ignored permission loss");}
+        catch(SecurityException expected){}
+        revoked=null;
+        Destination shorter=open();
+        try(RandomAccessFile out=new RandomAccessFile(first,"rw")){out.setLength(16);}
+        expectMatch(shorter,b,"short first read");
+        try{
+            shorter.contains(a,()->{throw new Paused();});
+            failures.add("ignored cancellation while finding duplicates");
+        }catch(Paused expected){}
+        expect(writes==before,"duplicate lookup modified destination");
     }
     void checkPublishing(Item a)throws Exception{
         Uri child=DocumentsContract.buildTreeDocumentUri(AUTH,FOLDER);

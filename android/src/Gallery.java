@@ -690,15 +690,7 @@ final class Gallery {
                 }else{
                     recommendation.setText("场景 "+p.scene+"   ·   "+(!p.canPin?"请在电脑核验原片后重新同步":
                         p.pinned?"手动固定代表照":p.pick?Journey.REASONS[p.reason]:"未选为代表照"));
-                    if(a.linked())restoreAction.setOnClickListener(v->{
-                        String label=a.title+" · "+pretty(p.stamp)+" · 场景 "+p.scene+" · "+p.ext;
-                        RestoreCenter.lane.execute(()->{
-                            try(RestoreFiles files=new RestoreFiles(ui)){
-                                files.request(p.ref,label);
-                                post(e,()->ui.toast("已加入恢复清单，请在电脑单独授权原片"));
-                            }catch(Exception ex){post(e,()->ui.toast("无法加入恢复清单"));}
-                        });
-                    });
+                    if(a.linked())bindRestore(e,a,p,false);
                     actions.removeAllViews();
                     ui.add(actions,ui.button(p.favorite?"取消收藏":"♡ 收藏",p.favorite?ui.GOLD:ui.SURFACE,()->change(p,false,pos)));
                     if(p.canPin)ui.add(actions,ui.button(p.pinned?"解除固定":"设为代表",p.pinned?ui.MINT:ui.SURFACE,()->change(p,true,pos)));
@@ -740,6 +732,38 @@ final class Gallery {
             });
         });
     }
+    void bindRestore(int e,Album album,Photo photo,boolean add){
+        if(closed||epoch!=e)return;
+        TextView action=restoreAction;
+        action.setEnabled(false);
+        RestoreCenter.lane.execute(()->{
+            if(!add&&(closed||epoch!=e))return;
+            try(RestoreFiles files=new RestoreFiles(ui)){
+                if(add){
+                    String date=pretty(photo.stamp);
+                    if(photo.kind!=0)date+=" "+photo.stamp.substring(8,10)+":"+photo.stamp.substring(10,12)+":"+photo.stamp.substring(12,14);
+                    files.request(photo.ref,album.title+" · "+date+" · 场景 "+photo.scene+" · "+photo.ext);
+                }
+                RestoreFiles.Wanted request=files.wanted(photo.ref);
+                post(e,()->{
+                    if(action!=restoreAction)return;
+                    action.setText(request==null?"加入原片恢复清单   ＋":"已加入恢复清单   ·   撤回");
+                    action.setEnabled(true);
+                    action.setOnClickListener(v->{
+                        if(request==null)bindRestore(e,album,photo,true);
+                        else RestoreCenter.confirmWithdraw(ui,request,()->bindRestore(e,album,photo,false));
+                    });
+                    if(add)ui.toast("已加入恢复清单，请在电脑单独授权原片");
+                });
+            }catch(Exception ex){
+                post(e,()->{
+                    action.setText("无法读取清单 · 重试");
+                    action.setEnabled(true);
+                    action.setOnClickListener(v->bindRestore(e,album,photo,false));
+                });
+            }
+        });
+    }
     TextView caption;
     void detail(int pos){
         if(selectionChanged){open(album.key,mode);return;}
@@ -757,7 +781,7 @@ final class Gallery {
         recommendation=ui.text("",16,ui.MINT);ui.root.addView(recommendation);
         actions=ui.box(0);ui.root.addView(actions);
         if(album.linked()){
-            restoreAction=ui.text("加入原片恢复清单   ＋",14,ui.MINT);
+            restoreAction=ui.text("正在读取恢复清单…",14,ui.MINT);
             restoreAction.setGravity(Gravity.CENTER);restoreAction.setMinHeight(ui.dp(40));ui.root.addView(restoreAction);
         }
         caption=ui.text("左右滑动切换，双指缩放",13,ui.DIM);ui.root.addView(caption);

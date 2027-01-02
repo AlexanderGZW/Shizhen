@@ -55,13 +55,31 @@ public final class DirectoryCheck extends ContentProvider {
         int count=source.equals("sample")?20:source.equals("error")||source.equals("empty")?0:source.equals("loading")?1:
             source.equals("shrunk")?300:ROWS;
         for(int i=0;i<count;i++){
+            if(source.startsWith("gap-")&&i==ROWS-1){
+                String name="item"+i+".jpg",id="item"+i;
+                if(source.equals("gap-name")||source.equals("gap-both"))name=null;
+                if(source.equals("gap-blank"))name="  ";
+                if(source.equals("gap-id")||source.equals("gap-both"))id=null;
+                if(source.equals("gap-empty-id"))id="";
+                c.newRow().add(Document.COLUMN_DISPLAY_NAME,name).add(Document.COLUMN_DOCUMENT_ID,id)
+                    .add(Document.COLUMN_SIZE,source.equals("gap-zero")?0:32)
+                    .add(Document.COLUMN_LAST_MODIFIED,1).add(Document.COLUMN_MIME_TYPE,"image/jpeg");
+                continue;
+            }
             long stamp=i==0&&source.startsWith("recent")?System.currentTimeMillis():1;
+            if(i==0&&source.startsWith("gap-"))stamp=2;
             if(i==ROWS-1&&source.equals("changed"))stamp=2;
             if(i==ROWS-1&&source.equals("unknown"))stamp=0;
             long size=i==0&&source.equals("recentEmpty")?0:32;
             add(c,"item"+i,size,stamp);
         }
         if(source.equals("missingName"))c.newRow().add(Document.COLUMN_DOCUMENT_ID,"missing");
+        if(source.equals("unrelated")){
+            add(c,"new",0,1);
+            c.newRow().add(Document.COLUMN_DOCUMENT_ID,"unrelated");
+            c.newRow().add(Document.COLUMN_DISPLAY_NAME,"new.jpg");
+            c.newRow().add(Document.COLUMN_MIME_TYPE,"image/jpeg");
+        }
         if(source.equals("capturing"))
             add(c,"new",32,System.currentTimeMillis());
         return c;
@@ -217,6 +235,32 @@ public final class DirectoryCheck extends ContentProvider {
             }catch(BackupJob.Halt expected){}
         }
     }
+    static void incompleteRequest(Ledger ledger,long before)throws Exception{
+        String target=ref(ROWS-1);
+        for(boolean repair:new boolean[]{false,true}){
+            String state=repair?"retry":"ok";
+            ledger.exec("UPDATE tasks SET state=?,attempts=2,retry=567,offset=16 WHERE uri=?",state,target);
+            for(String gap:new String[]{"gap-name","gap-blank","gap-id","gap-empty-id","gap-both","gap-zero"}){
+                mode=gap;
+                try{
+                    ledger.scan(TREE,()->{},!repair,repair);
+                    throw new AssertionError("partial request committed "+gap+" "+state);
+                }catch(Ledger.DirectoryPending expected){
+                    require(!expected.writing&&expected.getMessage()==null,"unexpected gap diagnostic");
+                }
+                require(ledger.generation==before&&ledger.count("stamp=1")==ROWS,"partial scan survived "+gap);
+                require(ledger.count("state='"+state+"' AND attempts=2 AND retry=567 AND offset=16")==1,"lost request "+gap);
+            }
+        }
+        ledger.exec("UPDATE tasks SET state='ok',attempts=0,retry=0,offset=0 WHERE uri=?",target);
+        mode="unrelated";
+        ledger.scan(TREE,()->{},true,false);
+        require(ledger.count("state='ok'")==ROWS&&ledger.ignored==4,"new rows blocked audit");
+        ledger.exec("UPDATE tasks SET state='missing' WHERE uri=?",target);
+        ledger.scan(TREE,()->{},false,true);
+        require(ledger.count("state='missing'")==1&&ledger.ignored==4,"new rows blocked repair");
+        ledger.exec("UPDATE tasks SET state='ok' WHERE uri=?",target);
+    }
     static void verify(Context c)throws Exception{
         JobInfo retry=BackupJob.jobInfo(c,BackupJob.ONCE,60000);
         require(retry.isPersisted()&&retry.getMinLatencyMillis()==60000&&!retry.isPeriodic(),"lost delayed retry");
@@ -255,6 +299,7 @@ public final class DirectoryCheck extends ContentProvider {
             require(accepted.length()==0&&retained==ROWS,"restart retained "+retained+"/"+ROWS+", incomplete scans accepted:"+accepted);
             ledger.generation=before;
             require(ledger.count("state='ok'")==ROWS,"partial directory published");
+            incompleteRequest(ledger,before);
             mode="capturing";
             ledger.scan(TREE,()->{},true,false);
             require(ledger.recent==1&&ledger.count("1")==ROWS,"new capture blocked existing copies");

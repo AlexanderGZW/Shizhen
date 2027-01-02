@@ -18,6 +18,9 @@ import org.json.*;
 final class RestoreFiles implements AutoCloseable {
     static final String JOBS="CREATE TABLE IF NOT EXISTS jobs(hash TEXT PRIMARY KEY,name TEXT,size INTEGER,state TEXT,note TEXT,updated INTEGER)";
     static final String WANT="CREATE TABLE IF NOT EXISTS wanted(ref TEXT PRIMARY KEY,description TEXT,updated INTEGER)";
+    static final String WANTED_INDEX="CREATE INDEX IF NOT EXISTS wantTime ON wanted(updated)";
+    static final String WANTED_PAGE="SELECT rowid,ref,description,updated FROM wanted ORDER BY updated DESC,rowid DESC LIMIT ? OFFSET ?";
+    static final String WITHDRAW="ref=? AND rowid=? AND updated=?";
     static final String SAVE="INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?,?)";
     static final String PENDING="SELECT hash FROM jobs WHERE state IN ('pending','paused','failed')";
     final SQLiteDatabase db;
@@ -51,7 +54,7 @@ final class RestoreFiles implements AutoCloseable {
     RestoreFiles(Context c){
         app=c.getApplicationContext();
         db=app.openOrCreateDatabase("restore93.sqlite",Context.MODE_PRIVATE,null);
-        db.execSQL(JOBS);db.execSQL(WANT);
+        db.execSQL(JOBS);db.execSQL(WANT);db.execSQL(WANTED_INDEX);
         spool=new File(app.getFilesDir(),"restore93");
     }
     public void close(){db.close();}
@@ -63,7 +66,44 @@ final class RestoreFiles implements AutoCloseable {
         db.execSQL(SAVE,new Object[]{it.hash,it.name,it.size,state,note,System.currentTimeMillis()});
     }
     void request(String ref,String label){
+        if(!REF.matcher(ref).matches())throw new IllegalArgumentException();
         db.execSQL("INSERT OR REPLACE INTO wanted VALUES(?,?,?)",new Object[]{ref,label,System.currentTimeMillis()});
+    }
+    static final class Wanted {
+        final long row,updated;
+        final String ref,label;
+        Wanted(Cursor c){
+            row=c.getLong(0);ref=c.getString(1);label=c.getString(2);updated=c.getLong(3);
+        }
+        String added(){
+            return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.ROOT).format(new Date(updated));
+        }
+    }
+    Wanted wanted(String ref){
+        try(Cursor c=db.rawQuery("SELECT rowid,ref,description,updated FROM wanted WHERE ref=?",new String[]{ref})){
+            return c.moveToFirst()?new Wanted(c):null;
+        }
+    }
+    int wantedCount(){
+        return (int)android.database.DatabaseUtils.queryNumEntries(db,"wanted");
+    }
+    static final class Requests {
+        static final int LIMIT=20;
+        final int count,page,last;
+        final ArrayList<Wanted> entries=new ArrayList<>();
+        Requests(RestoreFiles files,int requested){
+            count=files.wantedCount();
+            last=Math.max(0,(count-1)/LIMIT);
+            page=Math.min(Math.max(0,requested),last);
+            try(Cursor c=files.db.rawQuery(WANTED_PAGE,new String[]{""+LIMIT,""+(page*LIMIT)})){
+                while(c.moveToNext())entries.add(new Wanted(c));
+            }
+        }
+    }
+    boolean withdraw(Wanted it){
+        // An old confirmation must not remove a freshly re-added request.
+        // A checkpoint belongs to content, not to this album reference.
+        return db.delete("wanted",WITHDRAW,new String[]{it.ref,""+it.row,""+it.updated})==1;
     }
     HashSet<String> keys(String query){
         HashSet<String> set=new HashSet<>();
@@ -99,9 +139,6 @@ final class RestoreFiles implements AutoCloseable {
     }
     String history(){
         StringBuilder text=new StringBuilder();
-        try(Cursor c=db.rawQuery("SELECT description FROM wanted ORDER BY updated DESC LIMIT 30",null)){
-            while(c.moveToNext())text.append("待授权  ·  ").append(c.getString(0)).append("\n");
-        }
         try(Cursor c=db.rawQuery("SELECT hash,name,size,state,note FROM jobs ORDER BY updated DESC LIMIT 50",null)){
             while(c.moveToNext()){
                 long bytes=part(c.getString(0)).length();
@@ -288,26 +325,39 @@ final class RestoreFiles implements AutoCloseable {
         }
         boolean contains(Item item,Runnable check)throws IOException{
             String key=item.size+":"+item.hash;
-            return matches(indexed.get(key),key,item.size,check)||matches(existing.get(item.size),key,item.size,check)
-                ||matches(unknown,key,-1,check);
+            IOException unreadable=null;
+            for(Deque<Uri> candidates:Arrays.asList(indexed.get(key),existing.get(item.size),unknown)){
+                if(candidates==null)continue;
+                // Visit each candidate at most once. Keep unreadable documents
+                // in their queue so a later lookup can retry them.
+                for(int left=candidates.size();left>0;left--){
+                    check.run();
+                    Uri doc=candidates.getFirst();
+                    Fingerprint snapshot;
+                    try{
+                        snapshot=fingerprint(resolver.openInputStream(doc),check);
+                        if(candidates!=unknown&&snapshot.length!=item.size)throw new IOException();
+                    }catch(InterruptedIOException interrupted){
+                        throw interrupted;
+                    }catch(IOException ex){
+                        check.run();
+                        if(unreadable==null)unreadable=ex;
+                        candidates.addLast(candidates.removeFirst());
+                        continue;
+                    }
+                    String actual=snapshot.key();
+                    candidates.removeFirst();
+                    remember(actual,doc);
+                    if(actual.equals(key))return true;
+                }
+            }
+            // A verified hit is conclusive. An incomplete search cannot
+            // authorize another copy or discard a private resume checkpoint.
+            if(unreadable!=null)throw unreadable;
+            return false;
         }
         void remember(String key,Uri doc){
             indexed.computeIfAbsent(key,k->new ArrayDeque<>()).add(doc);
-        }
-        // A previous scan only narrows the search. Reopen the exact document
-        // before skipping a download and discarding its private checkpoint.
-        boolean matches(Deque<Uri> candidates,String key,long expected,Runnable check)throws IOException{
-            while(candidates!=null&&!candidates.isEmpty()){
-                check.run();
-                Uri doc=candidates.peek();
-                Fingerprint snapshot=fingerprint(resolver.openInputStream(doc),check);
-                if(expected>0&&snapshot.length!=expected)throw new IOException();
-                String actual=snapshot.key();
-                candidates.remove();
-                remember(actual,doc);
-                if(actual.equals(key))return true;
-            }
-            return false;
         }
         String available(String name){
             String base=name.substring(0,name.lastIndexOf('.')),ext=name.substring(name.lastIndexOf('.'));

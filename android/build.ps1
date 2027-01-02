@@ -31,9 +31,9 @@ try {
   & "$Jdk\bin\keytool.exe" -genkeypair -noprompt -keystore $Key -alias shizhen-test -keyalg RSA -keysize 3072 -validity 3650 -storepass android -keypass android -dname "CN=Shizhen Local Test"
   Assert-MobileBuild 'test key'
  }
- $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.6-r17-Android.apk'
+ $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.6-r18-Android.apk'
  if($Release){
-  $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.6-r17-Android-release.apk'
+  $out=Join-Path $PSScriptRoot 'build\Shizhen-v0.9.6-r18-Android-release.apk'
   & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias $KeyAlias --ks-pass env:SHIZHEN_STORE_PASS --key-pass env:SHIZHEN_KEY_PASS --out $out "$tmp\aligned.apk"
  }else{
   & $java -jar "$Tools\lib\apksigner.jar" sign --ks $Key --ks-key-alias shizhen-test --ks-pass pass:android --out $out "$tmp\aligned.apk"

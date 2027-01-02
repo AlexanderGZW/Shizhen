@@ -63,8 +63,10 @@ public final class GestureTest extends Instrumentation {
             JourneyCheck.detail(this);
             if(failures.length()>0)throw new AssertionError(failures.toString());
             BackupQueueCheck.run(getTargetContext());
-            RestoreCheck.run(getTargetContext());
-            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect\nPASS | Android restore directory checks, duplicate verification, interrupted publish and backup isolation\nPASS | Android travel pins, preview UI, offline conflicts, independent favorites, downgrade and reconnect\nPASS | Android travel identity, tile invalidation, stale taps, offline edits, RAW and restore requests\nPASS | Android idle backup sample, same-size replacement, local read failure, restart, limits and explicit repair");
+            try{WantedCheck.run(this);}catch(AssertionError e){expect(false,e.getMessage());}
+            try{RestoreCheck.run(getTargetContext());}catch(AssertionError e){expect(false,e.getMessage());}
+            if(failures.length()>0)throw new AssertionError(failures.toString());
+            result.putString("stream","PASS | Android grid, gestures, cache, favorites, local read failures, backup retries, directory rollback on restart, incomplete listings, refresh impact, rollback and both dialog choices\nPASS | Android review page boundaries, status refresh, delayed acknowledgements and disconnect\nPASS | Android restore directory checks, duplicate verification, interrupted publish and backup isolation\nPASS | Android travel pins, preview UI, offline conflicts, independent favorites, downgrade and reconnect\nPASS | Android travel identity, tile invalidation, stale taps, offline edits, RAW and restore requests\nPASS | Android idle backup sample, same-size replacement, local read failure, restart, limits and explicit repair\nPASS | Android restore request pages, stale and canceled withdrawals, progress isolation, single resume and locked candidates");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","FAIL | "+android.util.Log.getStackTraceString(ex));

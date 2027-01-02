@@ -28,6 +28,8 @@ final class RestoreCenter {
     final LruCache<Integer,Bitmap> previews=new LruCache<>(16);
     volatile boolean closed,paused,busy;
     boolean backup;
+    boolean showingRequests;
+    int historyScreen;
     Uri tree;
     TextView summary,progressLabel;
     ProgressBar progress;
@@ -56,6 +58,7 @@ final class RestoreCenter {
     }
     void back(){
         if(busy){pause();return;}
+        if(showingRequests){history();return;}
         ui.home("");
     }
     void pause(){
@@ -64,23 +67,82 @@ final class RestoreCenter {
         new Thread(link::disconnect).start();
     }
     void history(){
+        showingRequests=false;
+        int screen=++historyScreen;
         ui.title("原片恢复中心",this::back);
         ui.state("仅接收单独授权的原片");
         ui.root.addView(ui.text("电脑「手机互联 → 恢复原片到手机」生成恢复码。中断后重新授权同一批原片，即可匹配进度。",15,ui.DIM));
-        ui.root.addView(ui.button("扫描原片恢复码",ui.MINT,()->{ui.home("");ui.requestScan();}));
+        LinearLayout tools=ui.box(0);ui.root.addView(tools);
+        ui.add(tools,ui.button("扫描原片恢复码",ui.MINT,()->{ui.home("");ui.requestScan();}));
+        TextView manage=ui.button("待授权清单",ui.SURFACE,()->requests(0));
+        ui.add(tools,manage);
         ui.root.addView(ui.text("最近任务",19,ui.INK));
         ScrollView scroll=new ScrollView(ui);TextView list=ui.text("读取中…",14,ui.DIM);
         scroll.addView(list);ui.root.addView(scroll,ui.layout(-1,0,1));
-        ui.root.addView(ui.button("清除待恢复清单和断点",ui.SURFACE,()->new AlertDialog.Builder(ui)
-            .setTitle("清除待恢复项目？").setMessage("下次从头下载。已恢复的文件、照片库和备份记录不受影响。")
+        ui.root.addView(ui.button("清空全部待恢复项目和断点",ui.SURFACE,()->new AlertDialog.Builder(ui)
+            .setTitle("清空全部待恢复项目和断点？").setMessage("所有待授权项和未完成任务都会移除，下次从头下载。若只想撤回一项，请返回「待授权清单」。已恢复的文件、照片库和备份记录不受影响。")
             .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->lane.execute(()->{
                 try(RestoreFiles files=new RestoreFiles(ui)){files.discard();post(this::history);}
                 catch(Exception ex){post(()->ui.toast("无法清理，请检查存储"));}}
             )).show()));
         lane.execute(()->{
-            try(RestoreFiles files=new RestoreFiles(ui)){String s=files.history();post(()->list.setText(s));}
+            try(RestoreFiles files=new RestoreFiles(ui)){
+                String s=files.history();int count=files.wantedCount();
+                post(()->{if(screen==historyScreen){list.setText(s);manage.setText("待授权清单 · "+count);}});
+            }
             catch(Exception ex){post(()->list.setText("无法读取，请检查可用空间"));}
         });
+    }
+    static AlertDialog confirmWithdraw(Review ui,Wanted item,Runnable refresh){
+        return new AlertDialog.Builder(ui).setTitle("撤回这条恢复请求？")
+            .setMessage(item.label+"\n添加于 "+item.added()+"\n\n只移除此项。保留断点和原片，已有的未完成下载仍可按内容续传。")
+            .setNegativeButton("取消",null).setPositiveButton("撤回",(d,w)->lane.execute(()->{
+                try(RestoreFiles files=new RestoreFiles(ui)){
+                    boolean removed=files.withdraw(item);
+                    ui.main.post(()->{
+                        if(ui.isDestroyed())return;
+                        ui.toast(removed?"已撤回，断点保留":"清单已变化，请重新核对");
+                        refresh.run();
+                    });
+                }catch(Exception ex){ui.main.post(()->ui.toast("撤回失败，请检查存储"));}
+            })).show();
+    }
+    void requests(int page){
+        showingRequests=true;
+        int screen=++historyScreen;
+        ui.title("待授权清单",this::back);ui.state("正在读取…");
+        lane.execute(()->{
+            try(RestoreFiles files=new RestoreFiles(ui)){
+                Requests data=new Requests(files,page);
+                post(()->{if(screen==historyScreen)showRequests(data,screen);});
+            }catch(Exception ex){post(()->{if(screen==historyScreen)ui.state("无法读取，请检查存储");});}
+        });
+    }
+    void showRequests(Requests data,int screen){
+        if(data.count==0){
+            ui.state("暂无待授权的照片");
+            ui.root.addView(ui.text("打开旅行相册中的单张照片，点「加入原片恢复清单」。",15,ui.DIM));
+            return;
+        }
+        ui.state("共 "+data.count+" 项  ·  第 "+(data.page+1)+" / "+(data.last+1)+" 页");
+        ui.root.addView(ui.text("原片更换或未授权时，请求会保留在这里。撤回单项不会清除下载断点。",14,ui.DIM));
+        ScrollView scroll=new ScrollView(ui);
+        LinearLayout list=ui.box(1);scroll.addView(list);ui.root.addView(scroll,ui.layout(-1,0,1));
+        for(Wanted item:data.entries){
+            LinearLayout row=ui.box(0),info=ui.box(1);
+            info.addView(ui.text(item.label,15,ui.INK));
+            info.addView(ui.text("添加于 "+item.added(),12,ui.DIM));
+            row.addView(info,ui.layout(0,-2,1));
+            row.addView(ui.button("撤回",ui.SURFACE,()->confirmWithdraw(ui,item,()->{
+                if(!closed&&ui.restore==this&&historyScreen==screen)requests(data.page);
+            })),ui.layout(ui.dp(64),-2,0));
+            list.addView(row);
+        }
+        if(data.last>0){
+            LinearLayout pages=ui.box(0);ui.root.addView(pages);
+            if(data.page>0)ui.add(pages,ui.button("上一页",ui.SURFACE,()->requests(data.page-1)));
+            if(data.page<data.last)ui.add(pages,ui.button("下一页",ui.SURFACE,()->requests(data.page+1)));
+        }
     }
     JSONObject connect()throws Exception{
         JSONObject hi=new JSONObject(link.connect());
@@ -102,17 +164,42 @@ final class RestoreCenter {
                     if(r.getInt("offset")!=offset||page.length()==0||page.length()>128||offset+page.length()>count)throw new IOException();
                     for(int j=0;j<page.length();j++){
                         Item it=new Item(page.getJSONObject(j),offset++);
-                        it.saved=checkpoints.getOrDefault(it.hash,0L);
-                        it.requested=wanted.contains(it.ref);
-                        if(pending.contains(it.hash))it.result="待恢复";
-                        it.selected=it.valid()&&(it.requested||!it.result.isEmpty()||it.saved>0);
                         items.add(it);
                     }
                     int done=offset;post(()->ui.state("检查可恢复文件   "+done+" / "+count));
                 }
+                prepare(items,pending,wanted,checkpoints);
                 post(()->choose(""));
             }catch(Exception ex){post(()->ui.home("清单读取失败，请检查电脑共享并重新授权"));}
         });
+    }
+    static void prepare(List<Item> items,Set<String> pending,Set<String> wanted,Map<String,Long> checkpoints){
+        for(Item it:items){
+            it.saved=checkpoints.getOrDefault(it.hash,0L);
+            it.requested=!it.ref.isEmpty()&&wanted.contains(it.ref);
+            if(pending.contains(it.hash))it.result="待恢复";
+        }
+        selectPending(items);
+    }
+    // Requests identify photos. A partial download identifies bytes and may
+    // match several paths, including a later page of the authorized list.
+    static void selectPending(List<Item> rows){
+        Set<String> covered=new HashSet<>();
+        for(Item it:rows){
+            it.selected=it.valid()&&it.requested;
+            if(it.selected)covered.add(it.hash);
+        }
+        for(Item it:rows){
+            if(!it.selected&&it.valid()&&(it.saved>0||it.result.startsWith("失败")||it.result.startsWith("待")))
+                it.selected=covered.add(it.hash);
+        }
+    }
+    static void clearFinished(List<Item> items,Set<String> completed){
+        if(completed.isEmpty())return;
+        for(Item it:items)if(completed.contains(it.hash)){
+            it.saved=0;
+            if(it.result.equals("待恢复"))it.result="";
+        }
     }
     void update(){
         selected=0;total=0;
@@ -157,7 +244,7 @@ final class RestoreCenter {
         ui.add(tools,ui.button("全选结果",ui.SURFACE,()->{for(Item it:visible)it.selected=it.valid();update();rows.notifyDataSetChanged();}));
         ui.add(tools,ui.button("取消全选",ui.SURFACE,()->{for(Item it:visible)it.selected=false;update();rows.notifyDataSetChanged();}));
         ui.add(tools,ui.button("待恢复",ui.SURFACE,()->{
-            for(Item it:visible)it.selected=it.valid()&&(it.saved>0||it.requested||it.result.startsWith("失败")||it.result.startsWith("待"));
+            selectPending(visible);
             update();rows.notifyDataSetChanged();
         }));
         ui.root.addView(list,ui.layout(-1,0,1));
@@ -201,7 +288,7 @@ final class RestoreCenter {
                 });
             }
             String status=!it.valid()?"不可用或超出上限":it.result.startsWith("失败")?it.result:
-                it.saved>0?"可续传 "+size(it.saved):it.requested?"已加入清单":it.result;
+                it.saved>0?(it.requested?"已加入清单 · ":"")+"可续传 "+size(it.saved):it.requested?"已加入清单":it.result;
             TextView label=(TextView)row.getChildAt(1),tick=(TextView)row.getChildAt(2);
             label.setText(it.name+"\n"+size(it.size)+(status.isEmpty()?"":" · "+status));
             label.setTextColor(it.valid()?ui.INK:ui.DIM);
@@ -254,6 +341,7 @@ final class RestoreCenter {
     }
     void transfer(ArrayList<Item> batch){
         int added=0,skipped=0,errors=0,resumes=0;
+        Set<String> completed=new HashSet<>();
         String stop="";
         try(RestoreFiles files=new RestoreFiles(ui)){
             files.db.beginTransaction();
@@ -266,6 +354,7 @@ final class RestoreCenter {
             for(int i=0;i<batch.size();i++){
                 check();final int index=i+1;
                 Item it=batch.get(i);
+                completed.remove(it.hash);
                 track(it,index,batch.size(),0,"核对已有文件");
                 try{
                     if(dest.contains(it,this::check)){
@@ -281,6 +370,7 @@ final class RestoreCenter {
                         files.finish(it,"verified",it.result+"\n"+dest.label);
                         added++;if(resumed>0)resumes++;
                     }
+                    completed.add(it.hash);
                     it.selected=false;it.requested=false;
                 }catch(Failure ex){
                     it.result="失败 · "+ex.getMessage();errors++;
@@ -293,7 +383,10 @@ final class RestoreCenter {
         catch(Failure ex){stop=ex.getMessage();}
         catch(SecurityException ex){stop="目标权限失效，请重新选目录";tree=null;}
         catch(Exception ex){stop=paused?"已暂停，可继续恢复":"传输中断，请检查网络、授权或存储空间";}
-        finally{if(!closed&&paused)link.disconnect();}
+        finally{
+            clearFinished(items,completed);
+            if(!closed&&paused)link.disconnect();
+        }
         final String note=stop.isEmpty()?"已恢复 "+added+"  ·  已有 "+skipped+"  ·  失败 "+errors+(resumes>0?"  ·  续传 "+resumes:""):stop;
         post(()->choose(note));
     }
